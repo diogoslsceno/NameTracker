@@ -34,7 +34,7 @@ NameTracker/
 
 ### Linux / macOS
 ```bash
-git clone https://github.com/SEU-USUARIO/NameTracker.git
+git clone https://github.com/diogoslsceno/NameTracker.git
 cd NameTracker
 python3 -m venv .venv
 source .venv/bin/activate
@@ -44,7 +44,7 @@ pip install -r requirements.txt
 
 ### Windows (PowerShell)
 ```powershell
-git clone https://github.com/SEU-USUARIO/NameTracker.git
+git clone https://github.com/diogoslsceno/NameTracker.git
 cd NameTracker
 python -m venv .venv
 .venv\Scripts\activate
