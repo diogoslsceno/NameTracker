@@ -1,0 +1,41 @@
+# Ambientes virtuais Python
+.venv/
+venv/
+env/
+ENV/
+
+# Cache e artefatos Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Builds Flet (Android, iOS, Windows, Linux, Web)
+build/
+.flet/
+*.apk
+*.aab
+*.ipa
+*.appimage
+*.exe
+
+# Documentos pessoais e arquivos de teste locais
+*.pdf
+*.docx
+*.xlsx
+*.csv
+!tests/fixtures/*
+resultados_*.*
+nomes_*.txt
+
+# IDEs e Sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

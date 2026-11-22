@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nametracker"
+version = "0.1.0"
+description = "Ferramenta 100% determinística e multiplataforma para buscar nomes e extrair blocos de contexto em documentos e URLs."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "pypdf>=5.0.0",
+    "python-docx>=1.1.0",
+    "openpyxl>=3.1.0",
+    "beautifulsoup4>=4.12.0",
+    "httpx>=0.27.0",
+    "Unidecode>=1.3.8",
+    "tqdm>=4.66.0",
+    "flet>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+nametracker = "cli:main"
+
+[tool.setuptools]
+py-modules = ["cli", "main"]
+
+[tool.setuptools.packages.find]
+include = ["core*", "ui*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.flet]
+org = "com.nametracker"
+product = "NameTracker"
+company = "NameTracker (Open Source)"
+copyright = "Copyright (c) 2026 Diogo Sales (MIT License)"
+description = "Busca determinística de nomes e contexto em documentos e URLs"
+
+[tool.flet.app]
+path = "."
+module = "main.py"
+exclude = [".venv", "tests", "build"]
