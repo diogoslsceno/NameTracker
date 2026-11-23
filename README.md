@@ -30,28 +30,49 @@ NameTracker/
 └── LICENSE
 ```
 
-## ⚙️ Instalação (Python 3.10+)
+## ⚙️ Pré-requisitos e Instalação
 
-### Linux / macOS
+Você precisará de **Git** e **Python 3.10 ou superior**.
+
+### Linux (Ubuntu / Debian / Mint) e macOS
+
+Em distribuições baseadas em Debian/Ubuntu, instale antes os pacotes de ambiente virtual e o `zenity` (usado pelo seletor nativo de arquivos no modo Desktop):
+
+```bash
+sudo apt update && sudo apt install -y python3-venv python3-pip zenity
+```
+
+Depois (Linux ou macOS):
+
 ```bash
 git clone https://github.com/diogoslsceno/NameTracker.git
 cd NameTracker
 python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
-> **Linux Desktop:** requer `zenity` para o seletor nativo de arquivos (`sudo apt install zenity`). No modo navegador (`--web`), não é necessário.
 
 ### Windows (PowerShell)
+
+Ao instalar o Python no Windows, marque a opção **"Add Python to PATH"**.
+
 ```powershell
 git clone https://github.com/diogoslsceno/NameTracker.git
 cd NameTracker
 python -m venv .venv
-.venv\Scripts\activate
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
+> Se o PowerShell bloquear a execução do script de ativação, execute antes: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` (ou use o Prompt de Comando `cmd` com `.venv\Scripts\activate.bat`).
+
+O arquivo [requirements.txt](requirements.txt) já inclui `flet[all]` (Desktop, Web e CLI do Flet) além das bibliotecas de leitura de documentos (`pypdf`, `python-docx`, `openpyxl`, `beautifulsoup4`, `httpx`, `Unidecode`, `tqdm`) e testes (`pytest`).
+
 ## 🚀 Como Usar
+
+> Sempre execute os comandos abaixo com o ambiente virtual `.venv` ativado.
 
 ### Pelo App Desktop
 ```bash
@@ -64,7 +85,7 @@ python main.py --web
 # ou com porta fixa:
 flet run --web --port 8550 main.py
 ```
-Acesse `http://127.0.0.1:8550` no navegador. *(Na primeira execução do modo desktop ou web, o Flet pode baixar os componentes `flet-desktop`/`flet-web` automaticamente.)*
+Acesse `http://127.0.0.1:8550` no navegador.
 
 Na interface, você pode:
 1. Selecionar arquivos locais ou colar uma URL (com opção para seguir subpáginas e anexos do mesmo domínio).
@@ -83,18 +104,18 @@ python cli.py servidores.xlsx "https://exemplo.com/resultados.html" \
 
 Opções principais: `-n/--name`, `-f/--names-file`, `-m/--mode` (`exata`, `parcial`, `flexivel`), `-b/--before`, `-a/--after`, `-c/--context`, `--follow-links`, `-o/--output` (`.txt`, `.csv`, `.json`, `.docx`).
 
-## 📦 Empacotamento (Flet Build)
+## 📦 Empacotamento Nativo (Opcional — `flet build`)
 
-Com o Flutter SDK e os SDKs da plataforma alvo configurados:
+Para gerar instaladores ou pacotes nativos, além das dependências Python acima, instale o **Flutter SDK** e as ferramentas da plataforma alvo (use `flet doctor` para verificar o ambiente):
 
-```bash
-flet build apk       # Android
-flet build ipa       # iOS (macOS + Xcode)
-flet build windows   # Windows (.exe)
-flet build linux     # Linux
-```
+- **Android (`flet build apk`):** Flutter SDK + Android Studio / Android SDK + Java JDK.
+- **iOS (`flet build ipa`):** macOS + Flutter SDK + Xcode.
+- **Windows (`flet build windows`):** Windows + Flutter SDK + Visual Studio (Desktop development with C++).
+- **Linux (`flet build linux`):** Linux + Flutter SDK + `clang`, `cmake`, `ninja-build`, `pkg-config`, `libgtk-3-dev`.
 
 ## 🧪 Testes
+
+Com o `.venv` ativado:
 
 ```bash
 pytest -v
