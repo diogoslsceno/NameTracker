@@ -170,7 +170,28 @@ def main(page: ft.Page) -> None:
             )
         )
 
-    # --- Cabeçalho + Alternador de Tema ---
+    # --- Cabeçalho + Logo + Alternador de Tema ---
+    initial_palette = _get_palette(False)
+    logo_icon = ft.Icon(
+        ft.Icons.MANAGE_SEARCH_ROUNDED,
+        size=26,
+        color=initial_palette.card_title,
+    )
+    logo_badge = ft.Container(
+        width=46,
+        height=46,
+        border_radius=12,
+        bgcolor=initial_palette.block_bg,
+        border=ft.Border.all(1, initial_palette.block_border),
+        alignment=ft.Alignment.CENTER,
+        content=logo_icon,
+    )
+    subtitle_text = ft.Text(
+        "Busca determinística de nomes e contexto",
+        size=12,
+        color=initial_palette.muted_text,
+        style=ft.TextStyle(height=1.15),
+    )
     theme_button = ft.IconButton(
         icon=ft.Icons.DARK_MODE_OUTLINED,
         tooltip="Ativar tema escuro",
@@ -531,6 +552,10 @@ def main(page: ft.Page) -> None:
         theme_button.tooltip = "Ativar tema claro" if dark else "Ativar tema escuro"
 
         palette = _get_palette(dark)
+        logo_icon.color = palette.card_title
+        logo_badge.bgcolor = palette.block_bg
+        logo_badge.border = ft.Border.all(1, palette.block_border)
+        subtitle_text.color = palette.muted_text
         context_label.color = palette.muted_text
         summary_text.color = palette.muted_text
         if current_matches:
@@ -678,10 +703,25 @@ def main(page: ft.Page) -> None:
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
                             controls=[
-                                ft.Text(
-                                    "NameTracker",
-                                    size=24,
-                                    weight=ft.FontWeight.BOLD,
+                                ft.Row(
+                                    spacing=12,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        logo_badge,
+                                        ft.Column(
+                                            spacing=2,
+                                            alignment=ft.MainAxisAlignment.CENTER,
+                                            controls=[
+                                                ft.Text(
+                                                    "NameTracker",
+                                                    size=22,
+                                                    weight=ft.FontWeight.BOLD,
+                                                    style=ft.TextStyle(height=1.1),
+                                                ),
+                                                subtitle_text,
+                                            ],
+                                        ),
+                                    ],
                                 ),
                                 theme_button,
                             ],
