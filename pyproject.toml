@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nametracker"
 version = "0.1.0"
-description = "Ferramenta 100% determinística e multiplataforma para buscar nomes e extrair blocos de contexto em documentos e URLs."
+description = "Ferramenta determinística e multiplataforma para buscar nomes e extrair blocos de contexto em documentos e URLs."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

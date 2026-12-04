@@ -2,7 +2,7 @@
 
 Busca determinística de nomes em lote ou individuais para documentos (`PDF`, `DOCX`, `XLSX/XLSM`, `CSV/TSV`, `TXT/LOG`, `MD`, `HTML`) e URLs `HTTP/HTTPS`, com extração de contexto.
 
-- **100% determinístico:** normalização de acentos/cedilha e regex, sem IA ou serviços externos.
+- **Busca determinística:** normalização de acentos/cedilha e regex, sem IA ou serviços externos.
 - **Processamento em streaming:** leitura incremental de páginas, linhas e tabelas.
 - **Três interfaces:** App Desktop, Navegador Web (Flet) e CLI.
 - **Exportação:** `TXT`, `DOCX`, `CSV` e `JSON`.
