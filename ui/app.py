@@ -13,33 +13,18 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from core import SearchSource, search_sources
 from core.context_finder import (  # noqa: E402
     SearchMatch,
     SearchMode,
+    _merge_spans,
     load_names_from_file,
     parse_names_input,
-    stream_search_chunks,
 )
 from core.exporter import ExportFormat, export_to_bytes, export_to_string  # noqa: E402
-from core.extractors import (  # noqa: E402
-    DocumentExtractionError,
-    extract_chunks_from_bytes,
-    extract_chunks_from_source,
-)
+from core.extractors import SUPPORTED_EXTENSIONS  # noqa: E402
 
-DOCUMENT_EXTENSIONS = [
-    "pdf",
-    "docx",
-    "xlsx",
-    "xlsm",
-    "csv",
-    "tsv",
-    "txt",
-    "md",
-    "log",
-    "html",
-    "htm",
-]
+DOCUMENT_EXTENSIONS = [ext.lstrip(".") for ext in sorted(SUPPORTED_EXTENSIONS)]
 
 
 @dataclass(slots=True)
@@ -83,7 +68,8 @@ def _build_highlighted_spans(
     match_spans: list[tuple[int, int]],
 ) -> list[ft.TextSpan]:
     """Constrói `ft.TextSpan` destacando visualmente os trechos encontrados."""
-    if not match_spans:
+    merged = _merge_spans(match_spans)
+    if not merged:
         return [ft.TextSpan(text=text)]
 
     spans: list[ft.TextSpan] = []
@@ -94,7 +80,7 @@ def _build_highlighted_spans(
         bgcolor=ft.Colors.AMBER_300,
     )
 
-    for start, end in sorted(match_spans):
+    for start, end in merged:
         if start > cursor:
             spans.append(ft.TextSpan(text=text[cursor:start]))
         spans.append(ft.TextSpan(text=text[start:end], style=highlight_style))
@@ -113,50 +99,31 @@ def _run_search_sync(
     context_window: int,
     follow_links: bool = True,
 ) -> tuple[list[SearchMatch], list[str]]:
-    """Executa a busca determinística em thread separada para manter a UI fluida."""
-    matches: list[SearchMatch] = []
+    """Executa a busca determinística em thread separada via pipeline unificado do núcleo."""
+    sources: list[SearchSource] = []
     warnings: list[str] = []
 
     for item in file_sources:
-        try:
-            if item.path:
-                chunks = extract_chunks_from_source(item.path)
-            elif item.data is not None:
-                chunks = extract_chunks_from_bytes(item.data, item.name)
-            else:
-                warnings.append(f"Não foi possível ler '{item.name}'.")
-                continue
-
-            for match in stream_search_chunks(
-                chunks=chunks,
-                names=names,
-                mode=mode,
-                context_before=context_window,
-                context_after=context_window,
-            ):
-                matches.append(match)
-        except DocumentExtractionError as exc:
-            warnings.append(str(exc))
-        except Exception as exc:  # pragma: no cover - proteção defensiva na UI
-            warnings.append(f"Erro ao processar '{item.name}': {exc}")
+        if item.path:
+            sources.append(item.path)
+        elif item.data is not None:
+            sources.append((item.name, item.data))
+        else:
+            warnings.append(f"Não foi possível ler '{item.name}'.")
 
     clean_url = url_text.strip()
     if clean_url:
-        try:
-            chunks = extract_chunks_from_source(clean_url, follow_links=follow_links)
-            for match in stream_search_chunks(
-                chunks=chunks,
-                names=names,
-                mode=mode,
-                context_before=context_window,
-                context_after=context_window,
-            ):
-                matches.append(match)
-        except DocumentExtractionError as exc:
-            warnings.append(str(exc))
-        except Exception as exc:  # pragma: no cover - proteção defensiva na UI
-            warnings.append(f"Erro ao acessar '{clean_url}': {exc}")
+        sources.append(clean_url)
 
+    matches, search_warnings = search_sources(
+        sources=sources,
+        names=names,
+        mode=mode,
+        context_before=context_window,
+        context_after=context_window,
+        follow_links=follow_links,
+    )
+    warnings.extend(search_warnings)
     return matches, warnings
 
 
@@ -415,28 +382,30 @@ def main(page: ft.Page) -> None:
         elif page.web or page.platform.is_mobile():
             notify(f"Exportação {fmt.upper()} concluída.")
 
-    async def on_export_txt(e: ft.ControlEvent) -> None:
-        await export_format("txt")
+    def _make_export_handler(fmt: ExportFormat):
+        async def _handler(e: ft.ControlEvent) -> None:
+            await export_format(fmt)
 
-    async def on_export_csv(e: ft.ControlEvent) -> None:
-        await export_format("csv")
+        return _handler
 
-    async def on_export_json(e: ft.ControlEvent) -> None:
-        await export_format("json")
-
-    async def on_export_docx(e: ft.ControlEvent) -> None:
-        await export_format("docx")
-
+    _export_specs: tuple[tuple[ExportFormat, str, str], ...] = (
+        ("txt", "TXT", ft.Icons.TEXT_SNIPPET),
+        ("docx", "DOCX", ft.Icons.ARTICLE),
+        ("csv", "CSV", ft.Icons.TABLE_VIEW),
+        ("json", "JSON", ft.Icons.DATA_OBJECT),
+    )
     export_actions_row = ft.Row(
         wrap=True,
         spacing=8,
         visible=False,
         controls=[
             ft.OutlinedButton("Copiar", icon=ft.Icons.COPY_ALL, on_click=on_copy_all),
-            ft.OutlinedButton("TXT", icon=ft.Icons.TEXT_SNIPPET, on_click=on_export_txt),
-            ft.OutlinedButton("DOCX", icon=ft.Icons.ARTICLE, on_click=on_export_docx),
-            ft.OutlinedButton("CSV", icon=ft.Icons.TABLE_VIEW, on_click=on_export_csv),
-            ft.OutlinedButton("JSON", icon=ft.Icons.DATA_OBJECT, on_click=on_export_json),
+            *[
+                ft.OutlinedButton(
+                    label, icon=icon, on_click=_make_export_handler(fmt)
+                )
+                for fmt, label, icon in _export_specs
+            ],
         ],
     )
 
@@ -649,27 +618,25 @@ def main(page: ft.Page) -> None:
         step = 55.0 if is_repeat else 80.0
         dur = 0 if is_repeat else 60
         page_step = float(max(280, int((page.height or 640) * 0.75)))
+        step_deltas = {
+            "arrowup": -step,
+            "pageup": -page_step,
+            "arrowdown": step,
+            "pagedown": page_step,
+        }
 
         scroll_busy = True
         try:
-            if key in {"arrowup", "pageup"}:
-                delta = -step if key == "arrowup" else -page_step
-                if scroll_pixels <= scroll_min + 0.5:
-                    return
-                target = max(scroll_min, scroll_pixels + delta)
-                scroll_pixels = target
-                await page.scroll_to(
-                    offset=target, duration=dur, curve=ft.AnimationCurve.EASE_OUT
-                )
-            elif key in {"arrowdown", "pagedown"}:
-                delta = step if key == "arrowdown" else page_step
-                if scroll_max is None:
+            if key in step_deltas:
+                delta = step_deltas[key]
+                if delta > 0 and scroll_max is None:
                     if not is_repeat:
                         await page.scroll_to(delta=40, duration=0)
                     return
-                if scroll_pixels >= scroll_max - 0.5:
+                upper = scroll_max if scroll_max is not None else scroll_pixels
+                target = max(scroll_min, min(upper, scroll_pixels + delta))
+                if abs(target - scroll_pixels) < 0.5:
                     return
-                target = min(scroll_max, scroll_pixels + delta)
                 scroll_pixels = target
                 await page.scroll_to(
                     offset=target, duration=dur, curve=ft.AnimationCurve.EASE_OUT

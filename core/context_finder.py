@@ -10,7 +10,33 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable, Iterator, Literal, Sequence
 
-from unidecode import unidecode
+_TRANSLIT_MAP: dict[str, str] = {
+    "ß": "ss",
+    "ẞ": "ss",
+    "æ": "ae",
+    "Æ": "ae",
+    "œ": "oe",
+    "Œ": "oe",
+    "ø": "o",
+    "Ø": "o",
+    "ł": "l",
+    "Ł": "l",
+    "đ": "d",
+    "Đ": "d",
+    "ð": "d",
+    "Ð": "d",
+    "þ": "th",
+    "Þ": "th",
+    "–": "-",
+    "—": "--",
+    "‘": "'",
+    "’": "'",
+    "“": '"',
+    "”": '"',
+    "€": "eur",
+    "§": "ss",
+}
+_TRANSLIT_TABLE = str.maketrans(_TRANSLIT_MAP)
 
 
 class SearchMode(str, Enum):
@@ -61,6 +87,22 @@ class SearchMatch:
         return separator.join(part for part in parts if part)
 
 
+def _transliterate_char(ch: str) -> str:
+    """Converte um único caractere Unicode em texto ASCII minúsculo equivalente."""
+    if ch in _TRANSLIT_MAP:
+        return _TRANSLIT_MAP[ch]
+    if ch.isascii():
+        return ch.lower()
+    decomposed = unicodedata.normalize("NFKD", ch)
+    parts: list[str] = []
+    for sub in decomposed:
+        if unicodedata.category(sub).startswith("M"):
+            continue
+        mapped = _TRANSLIT_MAP.get(sub)
+        parts.append(mapped if mapped is not None else sub.lower())
+    return "".join(parts)
+
+
 def normalize_with_mapping(text: str) -> tuple[str, list[tuple[int, int]]]:
     """Normaliza texto removendo acentos, cedilha, caixa e espaços extras.
 
@@ -87,7 +129,7 @@ def normalize_with_mapping(text: str) -> tuple[str, list[tuple[int, int]]]:
                     pending_space_span = (pending_space_span[0], idx + 1)
             continue
 
-        transliterated = unidecode(ch).lower()
+        transliterated = _transliterate_char(ch)
         if not transliterated:
             continue
 
@@ -113,8 +155,15 @@ def normalize_with_mapping(text: str) -> tuple[str, list[tuple[int, int]]]:
 
 def normalize_text(text: str) -> str:
     """Normaliza texto removendo acentos, cedilha, maiúsculas e espaços redundantes."""
-    normalized, _ = normalize_with_mapping(text)
-    return normalized
+    if not text:
+        return ""
+    if text.isascii():
+        return " ".join(text.lower().split())
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(
+        ch for ch in decomposed if not unicodedata.category(ch).startswith("M")
+    )
+    return " ".join(stripped.translate(_TRANSLIT_TABLE).lower().split())
 
 
 def build_search_pattern(
@@ -186,23 +235,32 @@ def highlight_spans(
     return "".join(parts)
 
 
-def find_spans_in_text(text: str, pattern: re.Pattern[str]) -> list[tuple[int, int]]:
-    """Encontra todas as ocorrências do padrão e retorna os intervalos no texto original."""
-    if not text:
-        return []
-    norm_text, mapping = normalize_with_mapping(text)
-    if not norm_text:
-        return []
-
+def _extract_orig_spans(
+    norm_text: str,
+    mapping: list[tuple[int, int]],
+    pattern: re.Pattern[str],
+) -> list[tuple[int, int]]:
+    """Mapeia ocorrências de `pattern` em `norm_text` para offsets na string original."""
     orig_spans: list[tuple[int, int]] = []
     for match in pattern.finditer(norm_text):
         start_idx, end_idx = match.start(), match.end()
         if start_idx >= len(mapping) or end_idx <= start_idx:
             continue
-        orig_start = mapping[start_idx][0]
-        orig_end = mapping[end_idx - 1][1]
-        orig_spans.append((orig_start, orig_end))
+        orig_spans.append((mapping[start_idx][0], mapping[end_idx - 1][1]))
     return _merge_spans(orig_spans)
+
+
+def find_spans_in_text(text: str, pattern: re.Pattern[str]) -> list[tuple[int, int]]:
+    """Encontra todas as ocorrências do padrão e retorna os intervalos no texto original."""
+    if not text:
+        return []
+    norm_fast = normalize_text(text)
+    if not norm_fast or pattern.search(norm_fast) is None:
+        return []
+    norm_text, mapping = normalize_with_mapping(text)
+    if not norm_text:
+        return []
+    return _extract_orig_spans(norm_text, mapping, pattern)
 
 
 def format_table_row(
@@ -318,83 +376,122 @@ def _compile_queries(
     return compiled
 
 
+def _build_match(
+    chunk: DocumentChunk,
+    query_name: str,
+    matched_block: str,
+    spans: list[tuple[int, int]],
+    context_before_snapshot: list[str],
+    highlight_prefix: str,
+    highlight_suffix: str,
+    table_data: dict[str, str] | None = None,
+) -> SearchMatch:
+    """Constrói um `SearchMatch` a partir dos spans encontrados no bloco."""
+    first_s, first_e = spans[0]
+    return SearchMatch(
+        query_name=query_name,
+        matched_text=matched_block[first_s:first_e],
+        source=chunk.source,
+        location=chunk.location,
+        chunk_type=chunk.chunk_type,
+        context_before=list(context_before_snapshot),
+        matched_block=matched_block,
+        context_after=[],
+        match_spans=spans,
+        highlighted_block=highlight_spans(
+            matched_block,
+            spans,
+            prefix=highlight_prefix,
+            suffix=highlight_suffix,
+        ),
+        table_data=table_data,
+        section_info=chunk.section_info,
+    )
+
+
 def _match_chunk(
     chunk: DocumentChunk,
     compiled_queries: list[tuple[str, re.Pattern[str]]],
     context_before_snapshot: list[str],
     highlight_prefix: str,
     highlight_suffix: str,
+    formatted_table: tuple[str, dict[str, str], list[tuple[int, int]]] | None = None,
 ) -> list[SearchMatch]:
-    """Verifica todas as consultas contra um único `DocumentChunk`."""
+    """Verifica todas as consultas contra um único `DocumentChunk` normalizando-o uma só vez."""
     results: list[SearchMatch] = []
 
     if chunk.chunk_type == "table_row" and chunk.table_values is not None:
-        formatted_row, table_data, value_offsets = format_table_row(
-            chunk.table_headers,
-            chunk.table_values,
+        formatted_row, table_data, value_offsets = (
+            formatted_table
+            if formatted_table is not None
+            else format_table_row(chunk.table_headers, chunk.table_values)
         )
+        # Normaliza cada célula não vazia uma única vez para todas as consultas.
+        cells_norm: list[tuple[int, str, str]] = []
+        for cell_idx, raw_value in enumerate(chunk.table_values):
+            clean_val = raw_value.strip()
+            if not clean_val:
+                continue
+            norm_val = normalize_text(clean_val)
+            if norm_val:
+                cells_norm.append((cell_idx, clean_val, norm_val))
+
+        if not cells_norm:
+            return results
+
+        cell_maps: dict[int, tuple[str, list[tuple[int, int]]]] = {}
         for query_name, pattern in compiled_queries:
             row_spans: list[tuple[int, int]] = []
-            for cell_idx, raw_value in enumerate(chunk.table_values):
-                clean_val = raw_value.strip()
-                if not clean_val:
+            for cell_idx, clean_val, norm_val in cells_norm:
+                if pattern.search(norm_val) is None:
                     continue
-                cell_spans = find_spans_in_text(clean_val, pattern)
+                mapped = cell_maps.get(cell_idx)
+                if mapped is None:
+                    mapped = normalize_with_mapping(clean_val)
+                    cell_maps[cell_idx] = mapped
+                cell_spans = _extract_orig_spans(mapped[0], mapped[1], pattern)
                 if cell_spans:
                     val_offset = value_offsets[cell_idx][0]
                     for s, e in cell_spans:
                         row_spans.append((val_offset + s, val_offset + e))
 
             if row_spans:
-                merged = _merge_spans(row_spans)
-                first_s, first_e = merged[0]
                 results.append(
-                    SearchMatch(
+                    _build_match(
+                        chunk=chunk,
                         query_name=query_name,
-                        matched_text=formatted_row[first_s:first_e],
-                        source=chunk.source,
-                        location=chunk.location,
-                        chunk_type="table_row",
-                        context_before=list(context_before_snapshot),
                         matched_block=formatted_row,
-                        context_after=[],
-                        match_spans=merged,
-                        highlighted_block=highlight_spans(
-                            formatted_row,
-                            merged,
-                            prefix=highlight_prefix,
-                            suffix=highlight_suffix,
-                        ),
+                        spans=_merge_spans(row_spans),
+                        context_before_snapshot=context_before_snapshot,
+                        highlight_prefix=highlight_prefix,
+                        highlight_suffix=highlight_suffix,
                         table_data=table_data,
-                        section_info=chunk.section_info,
                     )
                 )
         return results
 
-    # Bloco de texto corrido (parágrafo)
+    # Bloco de texto corrido (parágrafo): normaliza o texto uma única vez.
+    norm_fast = normalize_text(chunk.text)
+    if not norm_fast:
+        return results
+
+    mapped_chunk: tuple[str, list[tuple[int, int]]] | None = None
     for query_name, pattern in compiled_queries:
-        spans = find_spans_in_text(chunk.text, pattern)
+        if pattern.search(norm_fast) is None:
+            continue
+        if mapped_chunk is None:
+            mapped_chunk = normalize_with_mapping(chunk.text)
+        spans = _extract_orig_spans(mapped_chunk[0], mapped_chunk[1], pattern)
         if spans:
-            first_s, first_e = spans[0]
             results.append(
-                SearchMatch(
+                _build_match(
+                    chunk=chunk,
                     query_name=query_name,
-                    matched_text=chunk.text[first_s:first_e],
-                    source=chunk.source,
-                    location=chunk.location,
-                    chunk_type="paragraph",
-                    context_before=list(context_before_snapshot),
                     matched_block=chunk.text,
-                    context_after=[],
-                    match_spans=spans,
-                    highlighted_block=highlight_spans(
-                        chunk.text,
-                        spans,
-                        prefix=highlight_prefix,
-                        suffix=highlight_suffix,
-                    ),
-                    table_data=None,
-                    section_info=chunk.section_info,
+                    spans=spans,
+                    context_before_snapshot=context_before_snapshot,
+                    highlight_prefix=highlight_prefix,
+                    highlight_suffix=highlight_suffix,
                 )
             )
     return results
@@ -436,9 +533,12 @@ def stream_search_chunks(
             prev_buffer.clear()
             current_group = chunk_group
 
-        chunk_display = chunk.text
+        formatted_table: tuple[str, dict[str, str], list[tuple[int, int]]] | None = None
         if chunk.chunk_type == "table_row" and chunk.table_values is not None:
-            chunk_display, _, _ = format_table_row(chunk.table_headers, chunk.table_values)
+            formatted_table = format_table_row(chunk.table_headers, chunk.table_values)
+            chunk_display = formatted_table[0]
+        else:
+            chunk_display = chunk.text
 
         # Atualiza matches anteriores que ainda aguardam contexto posterior.
         for item in pending:
@@ -457,6 +557,7 @@ def stream_search_chunks(
             context_before_snapshot=before_snapshot,
             highlight_prefix=highlight_prefix,
             highlight_suffix=highlight_suffix,
+            formatted_table=formatted_table,
         )
 
         for match in found:

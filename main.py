@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import sys
+from typing import Any
 
-import flet as ft
 
-from ui.app import main
+def __getattr__(name: str) -> Any:
+    """Expõe `main` sob demanda sem carregar o Flet durante importações leves."""
+    if name == "main":
+        from ui.app import main as ui_main
+
+        return ui_main
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _parse_args() -> argparse.Namespace:
@@ -30,6 +37,17 @@ def _parse_args() -> argparse.Namespace:
 
 if __name__ == "__main__":
     args = _parse_args()
+    try:
+        import flet as ft
+        from ui.app import main
+    except ImportError as exc:
+        print(
+            "Erro: interface gráfica indisponível (instale com 'pip install -e \".[ui]\"'). "
+            f"Detalhe: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+
     if args.web:
         ft.run(main, view=ft.AppView.WEB_BROWSER, port=args.port)
     else:

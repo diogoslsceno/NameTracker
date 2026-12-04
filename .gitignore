@@ -17,7 +17,6 @@ build/
 .ruff_cache/
 
 # Builds Flet (Android, iOS, Windows, Linux, Web)
-build/
 .flet/
 *.apk
 *.aab

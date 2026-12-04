@@ -8,21 +8,28 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterator, Sequence
 from urllib.parse import urldefrag, urljoin, urlparse
 
-import httpx
-import openpyxl
-from bs4 import BeautifulSoup, Tag
-from docx import Document
-from docx.oxml.table import CT_Tbl
-from docx.oxml.text.paragraph import CT_P
-from docx.table import Table
-from docx.text.paragraph import Paragraph
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
-
 from core.context_finder import DocumentChunk, format_table_row
+
+if TYPE_CHECKING:
+    from bs4 import BeautifulSoup, Tag
+
+
+def __getattr__(name: str) -> Any:
+    """Carrega `httpx` e `PdfReader` sob demanda, preservando compatibilidade com mocks."""
+    if name == "httpx":
+        import httpx as _httpx
+
+        globals()["httpx"] = _httpx
+        return _httpx
+    if name == "PdfReader":
+        from pypdf import PdfReader as _PdfReader
+
+        globals()["PdfReader"] = _PdfReader
+        return _PdfReader
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 ProgressCallback = Callable[[int, int | None], None]
 
@@ -176,6 +183,78 @@ def _extract_row_location_metadata(
     return pairs
 
 
+class _TabularEmitter:
+    """Normaliza linhas tabulares, detecta cabeçalhos e emite `DocumentChunk`."""
+
+    def __init__(
+        self,
+        source_label: str,
+        group_key: str,
+        tracker: _SectionMetadataTracker,
+        start_index: int = 0,
+        meta_group_key: str | None = None,
+    ) -> None:
+        self.source_label = source_label
+        self.group_key = group_key
+        self.meta_group_key = meta_group_key or group_key
+        self.tracker = tracker
+        self.chunk_idx = start_index
+        self.headers: list[str] | None = None
+
+    def process_row(self, location: str, values: list[str]) -> DocumentChunk | None:
+        if not any(values):
+            return None
+
+        if self.headers is None:
+            non_empty = [v for v in values if v]
+            if len(non_empty) == 1 and _extract_metadata_pairs(non_empty):
+                self.tracker.update_from_lines(non_empty)
+                chunk = DocumentChunk(
+                    source=self.source_label,
+                    location=location,
+                    chunk_type="paragraph",
+                    text=non_empty[0],
+                    group_key=self.meta_group_key,
+                    section_info=self.tracker.format(),
+                    index=self.chunk_idx,
+                )
+                self.chunk_idx += 1
+                return chunk
+
+            self.headers = [
+                val if val else f"Coluna {i + 1}" for i, val in enumerate(values)
+            ]
+            return None
+
+        if len(values) < len(self.headers):
+            values.extend([""] * (len(self.headers) - len(values)))
+
+        formatted, _, _ = format_table_row(self.headers, values)
+        extra_meta = _extract_row_location_metadata(self.headers, values)
+        chunk = DocumentChunk(
+            source=self.source_label,
+            location=location,
+            chunk_type="table_row",
+            text=formatted,
+            table_headers=self.headers,
+            table_values=values,
+            group_key=self.group_key,
+            section_info=self.tracker.format(extra_meta),
+            index=self.chunk_idx,
+        )
+        self.chunk_idx += 1
+        return chunk
+
+
+def _read_sample_encoding(file_path: Path) -> tuple[str, str, int]:
+    """Lê amostra inicial do arquivo e retorna `(encoding, sample_text, total_bytes)`."""
+    total_bytes = file_path.stat().st_size
+    with file_path.open("rb") as raw_f:
+        sample = raw_f.read(65536)
+    encoding = _detect_encoding_from_sample(sample)
+    return encoding, sample.decode(encoding, errors="replace"), total_bytes
+
+
 def _split_pdf_page_into_blocks(text: str) -> list[tuple[str, list[str]]]:
     """Divide o texto de uma página PDF em `(texto_bloco, linhas_originais)`."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -204,8 +283,11 @@ def _extract_pdf_stream(
     progress_callback: ProgressCallback | None = None,
 ) -> Iterator[DocumentChunk]:
     """Extrai chunks página a página de um PDF sem carregar todas as páginas em RAM."""
+    from pypdf.errors import PdfReadError
+
+    reader_cls = globals().get("PdfReader") or __getattr__("PdfReader")
     try:
-        reader = PdfReader(stream)
+        reader = reader_cls(stream)
     except PdfReadError as exc:
         raise DocumentExtractionError(
             f"Arquivo PDF inválido ou corrompido ({source_label}): {exc}"
@@ -260,6 +342,12 @@ def _extract_docx_stream(
     progress_callback: ProgressCallback | None = None,
 ) -> Iterator[DocumentChunk]:
     """Extrai parágrafos e tabelas de arquivos DOCX na ordem original do documento."""
+    from docx import Document
+    from docx.oxml.table import CT_Tbl
+    from docx.oxml.text.paragraph import CT_P
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
     try:
         doc = Document(stream)
     except Exception as exc:
@@ -295,49 +383,22 @@ def _extract_docx_stream(
         elif isinstance(child, CT_Tbl):
             table = Table(child, doc)
             table_num += 1
-            headers: list[str] | None = None
-            group_key = f"docx_table_{table_num}"
+            emitter = _TabularEmitter(
+                source_label=source_label,
+                group_key=f"docx_table_{table_num}",
+                tracker=tracker,
+                start_index=chunk_idx,
+                meta_group_key="docx_text",
+            )
 
             for row_idx, row in enumerate(table.rows, start=1):
                 values = [" ".join(cell.text.split()) for cell in row.cells]
-                if not any(values):
-                    continue
-                if headers is None:
-                    non_empty = [v for v in values if v]
-                    if len(non_empty) == 1 and _extract_metadata_pairs(non_empty):
-                        tracker.update_from_lines(non_empty)
+                chunk = emitter.process_row(f"Tabela {table_num} - Linha {row_idx}", values)
+                if chunk is not None:
+                    if chunk.chunk_type == "paragraph":
                         para_num += 1
-                        yield DocumentChunk(
-                            source=source_label,
-                            location=f"Tabela {table_num} - Linha {row_idx}",
-                            chunk_type="paragraph",
-                            text=non_empty[0],
-                            group_key="docx_text",
-                            section_info=tracker.format(),
-                            index=chunk_idx,
-                        )
-                        chunk_idx += 1
-                        continue
-                    headers = [
-                        val if val else f"Coluna {i + 1}"
-                        for i, val in enumerate(values)
-                    ]
-                    continue
-
-                formatted, _, _ = format_table_row(headers, values)
-                extra_meta = _extract_row_location_metadata(headers, values)
-                yield DocumentChunk(
-                    source=source_label,
-                    location=f"Tabela {table_num} - Linha {row_idx}",
-                    chunk_type="table_row",
-                    text=formatted,
-                    table_headers=headers,
-                    table_values=values,
-                    group_key=group_key,
-                    section_info=tracker.format(extra_meta),
-                    index=chunk_idx,
-                )
-                chunk_idx += 1
+                    yield chunk
+            chunk_idx = emitter.chunk_idx
 
         _report_progress(progress_callback, elem_idx, total_elements)
 
@@ -355,6 +416,8 @@ def _extract_xlsx_stream(
     progress_callback: ProgressCallback | None = None,
 ) -> Iterator[DocumentChunk]:
     """Extrai linhas de planilhas XLSX em modo read-only (streaming XML)."""
+    import openpyxl
+
     try:
         wb = openpyxl.load_workbook(stream, read_only=True, data_only=True)
     except Exception as exc:
@@ -368,9 +431,12 @@ def _extract_xlsx_stream(
         chunk_idx = 0
 
         for sheet in wb.worksheets:
-            headers: list[str] | None = None
-            group_key = f"sheet:{sheet.title}"
-            tracker = _SectionMetadataTracker()
+            emitter = _TabularEmitter(
+                source_label=source_label,
+                group_key=f"sheet:{sheet.title}",
+                tracker=_SectionMetadataTracker(),
+                start_index=chunk_idx,
+            )
 
             for row_num, row in enumerate(sheet.iter_rows(values_only=True), start=1):
                 processed_rows += 1
@@ -379,51 +445,11 @@ def _extract_xlsx_stream(
                 while values and not values[-1]:
                     values.pop()
 
-                if not any(values):
-                    _report_progress(progress_callback, processed_rows, total_rows_est)
-                    continue
-
-                if headers is None:
-                    non_empty = [v for v in values if v]
-                    if len(non_empty) == 1 and _extract_metadata_pairs(non_empty):
-                        tracker.update_from_lines(non_empty)
-                        yield DocumentChunk(
-                            source=source_label,
-                            location=f"Aba '{sheet.title}' - Linha {row_num}",
-                            chunk_type="paragraph",
-                            text=non_empty[0],
-                            group_key=group_key,
-                            section_info=tracker.format(),
-                            index=chunk_idx,
-                        )
-                        chunk_idx += 1
-                        _report_progress(progress_callback, processed_rows, total_rows_est)
-                        continue
-                    headers = [
-                        val if val else f"Coluna {i + 1}"
-                        for i, val in enumerate(values)
-                    ]
-                    _report_progress(progress_callback, processed_rows, total_rows_est)
-                    continue
-
-                if len(values) < len(headers):
-                    values.extend([""] * (len(headers) - len(values)))
-
-                formatted, _, _ = format_table_row(headers, values)
-                extra_meta = _extract_row_location_metadata(headers, values)
-                yield DocumentChunk(
-                    source=source_label,
-                    location=f"Aba '{sheet.title}' - Linha {row_num}",
-                    chunk_type="table_row",
-                    text=formatted,
-                    table_headers=headers,
-                    table_values=values,
-                    group_key=group_key,
-                    section_info=tracker.format(extra_meta),
-                    index=chunk_idx,
-                )
-                chunk_idx += 1
+                chunk = emitter.process_row(f"Aba '{sheet.title}' - Linha {row_num}", values)
+                if chunk is not None:
+                    yield chunk
                 _report_progress(progress_callback, processed_rows, total_rows_est)
+            chunk_idx = emitter.chunk_idx
     finally:
         wb.close()
 
@@ -451,55 +477,19 @@ def _extract_csv_from_text_stream(
 ) -> Iterator[DocumentChunk]:
     """Extrai linhas de um arquivo CSV/TSV com seus respectivos cabeçalhos."""
     reader = csv.reader(text_stream, delimiter=delimiter)
-    headers: list[str] | None = None
-    chunk_idx = 0
-    tracker = _SectionMetadataTracker()
+    emitter = _TabularEmitter(
+        source_label=source_label,
+        group_key="csv",
+        tracker=_SectionMetadataTracker(),
+    )
 
     for row_num, row in enumerate(reader, start=1):
         values = [" ".join(cell.split()) for cell in row]
-        if not any(values):
-            continue
-
-        if headers is None:
-            non_empty = [v for v in values if v]
-            if len(non_empty) == 1 and _extract_metadata_pairs(non_empty):
-                tracker.update_from_lines(non_empty)
-                yield DocumentChunk(
-                    source=source_label,
-                    location=f"Linha {row_num}",
-                    chunk_type="paragraph",
-                    text=non_empty[0],
-                    group_key="csv",
-                    section_info=tracker.format(),
-                    index=chunk_idx,
-                )
-                chunk_idx += 1
-                continue
-            headers = [
-                val if val else f"Coluna {i + 1}" for i, val in enumerate(values)
-            ]
-            continue
-
-        if len(values) < len(headers):
-            values.extend([""] * (len(headers) - len(values)))
-
-        formatted, _, _ = format_table_row(headers, values)
-        extra_meta = _extract_row_location_metadata(headers, values)
-        yield DocumentChunk(
-            source=source_label,
-            location=f"Linha {row_num}",
-            chunk_type="table_row",
-            text=formatted,
-            table_headers=headers,
-            table_values=values,
-            group_key="csv",
-            section_info=tracker.format(extra_meta),
-            index=chunk_idx,
-        )
-        chunk_idx += 1
-
-        if byte_stream is not None and total_bytes:
-            _report_progress(progress_callback, byte_stream.tell(), total_bytes)
+        chunk = emitter.process_row(f"Linha {row_num}", values)
+        if chunk is not None:
+            yield chunk
+            if chunk.chunk_type == "table_row" and byte_stream is not None and total_bytes:
+                _report_progress(progress_callback, byte_stream.tell(), total_bytes)
 
     if total_bytes:
         _report_progress(progress_callback, total_bytes, total_bytes)
@@ -512,11 +502,7 @@ def _extract_csv_path(
     progress_callback: ProgressCallback | None = None,
 ) -> Iterator[DocumentChunk]:
     """Lê CSV/TSV em streaming direto do disco com suporte a arquivos grandes."""
-    total_bytes = file_path.stat().st_size
-    with file_path.open("rb") as raw_f:
-        sample = raw_f.read(65536)
-    encoding = _detect_encoding_from_sample(sample)
-    sample_text = sample.decode(encoding, errors="replace")
+    encoding, sample_text, total_bytes = _read_sample_encoding(file_path)
     delimiter = _detect_csv_delimiter(sample_text, default=default_delimiter)
 
     with file_path.open("rb") as bin_f:
@@ -618,10 +604,7 @@ def _extract_txt_path(
     progress_callback: ProgressCallback | None = None,
 ) -> Iterator[DocumentChunk]:
     """Lê arquivos TXT/MD/LOG em streaming com detecção automática de encoding."""
-    total_bytes = file_path.stat().st_size
-    with file_path.open("rb") as raw_f:
-        sample = raw_f.read(65536)
-    encoding = _detect_encoding_from_sample(sample)
+    encoding, _, total_bytes = _read_sample_encoding(file_path)
     is_markdown = file_path.suffix.lower() == ".md"
 
     with file_path.open("rb") as bin_f:
@@ -657,6 +640,8 @@ def _extract_html_chunks(
 ) -> Iterator[DocumentChunk]:
     """Extrai parágrafos, blocos pré-formatados e tabelas HTML com seus cabeçalhos."""
     if soup is None:
+        from bs4 import BeautifulSoup
+
         soup = BeautifulSoup(html_content, "html.parser")
         for tag in soup(["script", "style", "noscript", "svg", "template"]):
             tag.decompose()
@@ -823,17 +808,16 @@ def _extract_html_chunks(
         _report_progress(progress_callback, node_idx, total_nodes)
 
 
-_LINKED_DOC_EXTENSIONS = (
-    ".pdf",
-    ".htm",
-    ".html",
-    ".csv",
-    ".tsv",
-    ".xlsx",
-    ".xlsm",
-    ".docx",
-    ".txt",
-    ".md",
+_LINKED_DOC_EXTENSIONS = tuple(sorted(SUPPORTED_EXTENSIONS))
+
+_CONTENT_TYPE_EXT_MAP = (
+    ("application/pdf", ".pdf"),
+    ("wordprocessingml", ".docx"),
+    ("spreadsheetml", ".xlsx"),
+    ("text/tab-separated-values", ".tsv"),
+    ("text/csv", ".csv"),
+    ("text/markdown", ".md"),
+    ("text/plain", ".txt"),
 )
 
 _IGNORED_LINK_HINTS = (
@@ -912,6 +896,58 @@ def _collect_linked_document_urls(
     return selected[:max_links]
 
 
+def _resolve_response_ext(content_type: str, url_path: str) -> str:
+    """Resolve a extensão lógica de uma resposta HTTP pela URL ou Content-Type."""
+    url_ext = Path(url_path).suffix.lower()
+    if url_ext in SUPPORTED_EXTENSIONS:
+        return url_ext
+    for mime_hint, ext in _CONTENT_TYPE_EXT_MAP:
+        if mime_hint in content_type:
+            return ext
+    return ".html"
+
+
+def _extract_bytes_by_ext(
+    data: bytes,
+    ext: str,
+    source_label: str,
+    progress_callback: ProgressCallback | None = None,
+) -> Iterator[DocumentChunk]:
+    """Extrai chunks a partir de bytes em memória usando a extensão já normalizada."""
+    if ext == ".pdf":
+        yield from _extract_pdf_stream(io.BytesIO(data), source_label, progress_callback)
+    elif ext == ".docx":
+        yield from _extract_docx_stream(io.BytesIO(data), source_label, progress_callback)
+    elif ext in {".xlsx", ".xlsm"}:
+        yield from _extract_xlsx_stream(io.BytesIO(data), source_label, progress_callback)
+    elif ext in {".csv", ".tsv"}:
+        encoding = _detect_encoding_from_sample(data[:65536])
+        text = data.decode(encoding, errors="replace")
+        default_delim = "\t" if ext == ".tsv" else ","
+        delimiter = _detect_csv_delimiter(text[:8192], default=default_delim)
+        yield from _extract_csv_from_text_stream(
+            io.StringIO(text, newline=""),
+            source_label=source_label,
+            delimiter=delimiter,
+            progress_callback=progress_callback,
+        )
+    elif ext in {".txt", ".md", ".log"}:
+        encoding = _detect_encoding_from_sample(data[:65536])
+        text = data.decode(encoding, errors="replace")
+        yield from _extract_txt_stream(
+            io.StringIO(text),
+            source_label=source_label,
+            progress_callback=progress_callback,
+            is_markdown=(ext == ".md"),
+        )
+    elif ext in {".html", ".htm"}:
+        yield from _extract_html_chunks(data, source_label, progress_callback)
+    else:
+        raise DocumentExtractionError(
+            f"Formato não suportado '{ext}' para o arquivo '{source_label}'."
+        )
+
+
 def _extract_response_chunks(
     response: httpx.Response,
     source_label: str,
@@ -919,44 +955,23 @@ def _extract_response_chunks(
     soup: BeautifulSoup | None = None,
 ) -> Iterator[DocumentChunk]:
     """Extrai chunks de uma resposta HTTP conforme o Content-Type/extensão."""
+    if soup is not None:
+        yield from _extract_html_chunks(
+            response.content,
+            source_label=source_label,
+            progress_callback=progress_callback,
+            soup=soup,
+        )
+        return
+
     content_type = response.headers.get("content-type", "").lower()
     url_path = urlparse(str(response.url)).path.lower()
-
-    if "application/pdf" in content_type or url_path.endswith(".pdf"):
-        yield from _extract_pdf_stream(
-            io.BytesIO(response.content),
-            source_label=source_label,
-            progress_callback=progress_callback,
-        )
-        return
-
-    if "text/csv" in content_type or url_path.endswith(".csv"):
-        encoding = _detect_encoding_from_sample(response.content[:65536])
-        text_content = response.content.decode(encoding, errors="replace")
-        delimiter = _detect_csv_delimiter(text_content[:8192])
-        yield from _extract_csv_from_text_stream(
-            io.StringIO(text_content, newline=""),
-            source_label=source_label,
-            delimiter=delimiter,
-            progress_callback=progress_callback,
-        )
-        return
-
-    if "text/plain" in content_type or url_path.endswith(".txt"):
-        encoding = _detect_encoding_from_sample(response.content[:65536])
-        text_content = response.content.decode(encoding, errors="replace")
-        yield from _extract_txt_stream(
-            io.StringIO(text_content),
-            source_label=source_label,
-            progress_callback=progress_callback,
-        )
-        return
-
-    yield from _extract_html_chunks(
+    ext = _resolve_response_ext(content_type, url_path)
+    yield from _extract_bytes_by_ext(
         response.content,
+        ext=ext,
         source_label=source_label,
         progress_callback=progress_callback,
-        soup=soup,
     )
 
 
@@ -968,8 +983,11 @@ def _extract_from_url(
     max_linked_docs: int = 250,
 ) -> Iterator[DocumentChunk]:
     """Baixa e extrai texto/tabelas de uma URL e, opcionalmente, de seus anexos/subpáginas."""
-    limits = httpx.Limits(max_connections=10, max_keepalive_connections=10)
-    with httpx.Client(
+    from bs4 import BeautifulSoup
+
+    httpx_mod = globals().get("httpx") or __getattr__("httpx")
+    limits = httpx_mod.Limits(max_connections=10, max_keepalive_connections=10)
+    with httpx_mod.Client(
         timeout=timeout,
         follow_redirects=True,
         limits=limits,
@@ -978,24 +996,23 @@ def _extract_from_url(
         try:
             response = client.get(url)
             response.raise_for_status()
-        except httpx.TimeoutException as exc:
+        except httpx_mod.TimeoutException as exc:
             raise DocumentExtractionError(
                 f"Tempo limite esgotado ao acessar a URL: {url}"
             ) from exc
-        except httpx.HTTPStatusError as exc:
+        except httpx_mod.HTTPStatusError as exc:
             raise DocumentExtractionError(
                 f"Erro HTTP {exc.response.status_code} ao acessar a URL: {url}"
             ) from exc
-        except httpx.RequestError as exc:
+        except httpx_mod.RequestError as exc:
             raise DocumentExtractionError(
                 f"Link offline ou erro de conexão para '{url}': {exc}"
             ) from exc
 
         content_type = response.headers.get("content-type", "").lower()
         url_path = urlparse(str(response.url)).path.lower()
-        is_html_page = (
-            "html" in content_type or not content_type
-        ) and not url_path.endswith((".pdf", ".csv", ".txt"))
+        resolved_ext = _resolve_response_ext(content_type, url_path)
+        is_html_page = resolved_ext in {".html", ".htm"}
 
         soup: BeautifulSoup | None = None
         linked_urls: list[tuple[str, str]] = []
@@ -1045,38 +1062,12 @@ def extract_chunks_from_bytes(
 ) -> Iterator[DocumentChunk]:
     """Extrai chunks a partir de bytes em memória (útil para uploads no modo Web/PWA)."""
     ext = Path(filename).suffix.lower()
-    if ext == ".pdf":
-        yield from _extract_pdf_stream(io.BytesIO(data), filename, progress_callback)
-    elif ext == ".docx":
-        yield from _extract_docx_stream(io.BytesIO(data), filename, progress_callback)
-    elif ext in {".xlsx", ".xlsm"}:
-        yield from _extract_xlsx_stream(io.BytesIO(data), filename, progress_callback)
-    elif ext in {".csv", ".tsv"}:
-        encoding = _detect_encoding_from_sample(data[:65536])
-        text = data.decode(encoding, errors="replace")
-        default_delim = "\t" if ext == ".tsv" else ","
-        delimiter = _detect_csv_delimiter(text[:8192], default=default_delim)
-        yield from _extract_csv_from_text_stream(
-            io.StringIO(text, newline=""),
-            source_label=filename,
-            delimiter=delimiter,
-            progress_callback=progress_callback,
-        )
-    elif ext in {".txt", ".md", ".log"}:
-        encoding = _detect_encoding_from_sample(data[:65536])
-        text = data.decode(encoding, errors="replace")
-        yield from _extract_txt_stream(
-            io.StringIO(text),
-            source_label=filename,
-            progress_callback=progress_callback,
-            is_markdown=(ext == ".md"),
-        )
-    elif ext in {".html", ".htm"}:
-        yield from _extract_html_chunks(data, filename, progress_callback)
-    else:
-        raise DocumentExtractionError(
-            f"Formato não suportado '{ext}' para o arquivo '{filename}'."
-        )
+    yield from _extract_bytes_by_ext(
+        data,
+        ext=ext,
+        source_label=filename,
+        progress_callback=progress_callback,
+    )
 
 
 def extract_chunks_from_source(

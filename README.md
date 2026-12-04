@@ -1,15 +1,15 @@
-# 🔍 NameTracker
+# NameTracker
 
 Ferramenta multiplataforma de busca determinística para localizar nomes de pessoas (individualmente ou em lote) em **documentos** (`PDF`, `DOCX`, `XLSX`, `CSV`, `TXT`, `MD`, `HTML`) e **URLs**, extraindo o bloco de contexto ao redor de cada ocorrência.
 
-## 📌 Principais Características
+## Principais Características
 
 - **Busca determinística por código:** baseada em normalização de texto e expressões regulares (sem uso de LLMs), retornando apenas trechos presentes no conteúdo extraído.
 - **Processamento incremental:** lê páginas, linhas ou blocos em *streaming* para manter o uso de memória reduzido em documentos extensos.
 - **Processamento local de arquivos:** documentos locais são analisados diretamente no dispositivo; o acesso à rede ocorre apenas quando uma URL é informada.
 - **Rastreabilidade:** exibe arquivo/URL de origem, página, aba ou linha, cabeçalhos de seção quando identificados (`CIDADE`, `CURSO`, `CAMPUS`, `EDITAL`, etc.) e destaque visual no termo encontrado.
 
-## 📁 Estrutura
+## Estrutura
 
 ```text
 NameTracker/
@@ -22,7 +22,7 @@ NameTracker/
 │   ├── __init__.py
 │   └── app.py              # Interface Flet (Desktop, Web e Mobile, tema claro/escuro)
 ├── main.py                 # Ponto de entrada (App Desktop ou Navegador)
-├── cli.py                  # Interface de terminal com barra de progresso (tqdm)
+├── cli.py                  # Interface de terminal leve (stdlib, sem dependências extras)
 ├── tests/
 │   └── test_finder.py      # Testes automatizados (pytest)
 ├── requirements.txt
@@ -30,7 +30,7 @@ NameTracker/
 └── LICENSE
 ```
 
-## ⚙️ Pré-requisitos e Instalação
+## Pré-requisitos e Instalação
 
 Você precisará de **Git** e **Python 3.10 ou superior**.
 
@@ -68,9 +68,13 @@ pip install -r requirements.txt
 
 > Se o PowerShell bloquear a execução do script de ativação, execute antes: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` (ou use o Prompt de Comando `cmd` com `.venv\Scripts\activate.bat`).
 
-O arquivo [requirements.txt](requirements.txt) já inclui `flet[all]` (Desktop, Web e CLI do Flet) além das bibliotecas de leitura de documentos (`pypdf`, `python-docx`, `openpyxl`, `beautifulsoup4`, `httpx`, `Unidecode`, `tqdm`) e testes (`pytest`).
+O arquivo [pyproject.toml](pyproject.toml) centraliza as dependências do núcleo (`pypdf`, `python-docx`, `openpyxl`, `beautifulsoup4`, `httpx`) e os extras opcionais (`ui`, `desktop`, `web`, `build`, `dev`). O [requirements.txt](requirements.txt) instala `-e .[ui]` (CLI + Desktop + Web, sem `flet-cli`).
 
-## 🚀 Como Usar
+- **Somente CLI (instalação mínima):** `pip install -e .`
+- **Com testes automatizados:** `pip install -e ".[ui,dev]"`
+- **Com empacotamento nativo (`flet build`):** `pip install -e ".[ui,build]"`
+
+## Como Usar
 
 > Sempre execute os comandos abaixo com o ambiente virtual `.venv` ativado.
 
@@ -82,8 +86,8 @@ python main.py
 ### Pelo Navegador (Web / PWA)
 ```bash
 python main.py --web
-# ou com porta fixa:
-flet run --web --port 8550 main.py
+# ou com porta customizada:
+python main.py --web --port 8550
 ```
 Acesse `http://127.0.0.1:8550` no navegador.
 
@@ -104,7 +108,7 @@ python cli.py servidores.xlsx "https://exemplo.com/resultados.html" \
 
 Opções principais: `-n/--name`, `-f/--names-file`, `-m/--mode` (`exata`, `parcial`, `flexivel`), `-b/--before`, `-a/--after`, `-c/--context`, `--follow-links`, `-o/--output` (`.txt`, `.csv`, `.json`, `.docx`).
 
-## 📦 Empacotamento Nativo (Opcional — `flet build`)
+## Empacotamento Nativo (Opcional — `flet build`)
 
 Para gerar instaladores ou pacotes nativos, além das dependências Python acima, instale o **Flutter SDK** e as ferramentas da plataforma alvo (use `flet doctor` para verificar o ambiente):
 
@@ -113,7 +117,7 @@ Para gerar instaladores ou pacotes nativos, além das dependências Python acima
 - **Windows (`flet build windows`):** Windows + Flutter SDK + Visual Studio (Desktop development with C++).
 - **Linux (`flet build linux`):** Linux + Flutter SDK + `clang`, `cmake`, `ninja-build`, `pkg-config`, `libgtk-3-dev`.
 
-## 🧪 Testes
+## Testes
 
 Com o `.venv` ativado:
 
@@ -121,6 +125,6 @@ Com o `.venv` ativado:
 pytest -v
 ```
 
-## 📄 Licença
+## Licença
 
 Distribuído sob a **Licença MIT**. Consulte [LICENSE](LICENSE).

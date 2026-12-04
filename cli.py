@@ -6,26 +6,66 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Sequence
 
-from tqdm import tqdm
-
+from core import search_source
 from core.context_finder import (
     SearchMatch,
     SearchMode,
     highlight_spans,
     load_names_from_file,
     parse_names_input,
-    stream_search_chunks,
 )
 from core.exporter import ExportFormat, export_results
 from core.extractors import (
     DocumentExtractionError,
-    extract_chunks_from_source,
     get_source_progress_unit,
     is_url,
 )
+
+
+class _ProgressBar:
+    """Barra de progresso leve em stdlib para o terminal (sem dependências externas)."""
+
+    def __init__(self, total: int | None, desc: str, unit: str) -> None:
+        self.total = total
+        self.desc = desc
+        self.unit = unit.strip()
+        self.n = 0
+        self._is_tty = sys.stderr.isatty()
+        self._last_draw = 0.0
+
+    def update(self, delta: int) -> None:
+        if delta <= 0:
+            return
+        self.n += delta
+        if not self._is_tty:
+            return
+        now = time.monotonic()
+        if (now - self._last_draw) < 0.08 and (self.total is None or self.n < self.total):
+            return
+        self._last_draw = now
+        self._render()
+
+    def refresh(self) -> None:
+        if self._is_tty:
+            self._render()
+
+    def _render(self) -> None:
+        if self.total and self.total > 0:
+            pct = min(100, int((self.n / self.total) * 100))
+            msg = f"\r{self.desc}: {pct}% ({self.n}/{self.total} {self.unit})"
+        else:
+            msg = f"\r{self.desc}: {self.n} {self.unit}"
+        sys.stderr.write(msg)
+        sys.stderr.flush()
+
+    def close(self) -> None:
+        if self._is_tty and (self.n > 0 or self._last_draw > 0):
+            sys.stderr.write("\r" + " " * 72 + "\r")
+            sys.stderr.flush()
 
 
 def _format_match_for_terminal(match: SearchMatch, index: int, use_ansi: bool) -> str:
@@ -219,12 +259,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         unit, total_est = get_source_progress_unit(source)
         pbar = None
         if not args.no_progress:
-            pbar = tqdm(
-                total=total_est,
-                desc=f"Lendo {label}",
-                unit=f" {unit}",
-                leave=False,
-            )
+            pbar = _ProgressBar(total=total_est, desc=f"Lendo {label}", unit=unit)
 
         def on_progress(current: int, total: int | None) -> None:
             if pbar is None:
@@ -237,19 +272,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 pbar.update(delta)
 
         try:
-            chunks = extract_chunks_from_source(
-                source,
-                progress_callback=on_progress,
-                follow_links=args.follow_links,
+            all_matches.extend(
+                search_source(
+                    source=source,
+                    names=names,
+                    mode=mode,
+                    context_before=context_before,
+                    context_after=context_after,
+                    follow_links=args.follow_links,
+                    progress_callback=on_progress,
+                )
             )
-            for match in stream_search_chunks(
-                chunks=chunks,
-                names=names,
-                mode=mode,
-                context_before=context_before,
-                context_after=context_after,
-            ):
-                all_matches.append(match)
         except DocumentExtractionError as exc:
             had_errors = True
             if pbar is not None:

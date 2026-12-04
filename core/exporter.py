@@ -9,10 +9,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Sequence
 
-from docx import Document
-from docx.enum.text import WD_COLOR_INDEX
-from docx.shared import Pt, RGBColor
-
 from core.context_finder import SearchMatch
 
 ExportFormat = Literal["txt", "csv", "json", "docx"]
@@ -127,6 +123,10 @@ def export_to_json_string(matches: Sequence[SearchMatch]) -> str:
 
 def export_to_docx_bytes(matches: Sequence[SearchMatch]) -> bytes:
     """Gera um documento Word (.docx) formatado com destaque visual nos nomes encontrados."""
+    from docx import Document
+    from docx.enum.text import WD_COLOR_INDEX
+    from docx.shared import Pt, RGBColor
+
     doc = Document()
     doc.add_heading(
         f"NameTracker — {len(matches)} ocorrência(s) encontrada(s)",

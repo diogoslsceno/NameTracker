@@ -789,3 +789,61 @@ class TestExporterAndCLI:
         assert len(matches) == 1
         assert matches[0].matched_text == "Diego Martins Costa"
 
+    def test_normalization_parity_and_unified_search_sources(self, tmp_path: Path) -> None:
+        from io import BytesIO
+        from core import search_sources
+        from core.context_finder import normalize_with_mapping
+
+        samples = [
+            "",
+            "   ",
+            "JOÃO DA CONCEIÇÃO ÁVILA",
+            "Joa\u0303o da Conceic\u0327a\u0303o",
+            "Straße æther œil Øresund Łódź Ðorđe Þór",
+            "Portaria nº 10 — “Teste” ‘A’",
+        ]
+        for sample in samples:
+            assert normalize_text(sample) == normalize_with_mapping(sample)[0]
+
+        # DOCX via URL + .tsv + arquivo inexistente via search_sources
+        doc = Document()
+        doc.add_paragraph("Aprovada: Marina Costa Azevedo")
+        buf = BytesIO()
+        doc.save(buf)
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {
+            "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        }
+        resp.url = "https://exemplo.com/resultado.docx"
+        resp.content = buf.getvalue()
+        resp.raise_for_status = MagicMock()
+
+        tsv_file = tmp_path / "lista.tsv"
+        tsv_file.write_text("Nome\tCargo\nRafael Lima\tAnalista\n", encoding="utf-8")
+
+        with patch("core.extractors.httpx.Client") as mock_client_cls:
+            mock_client_cls.return_value.__enter__.return_value.get.return_value = resp
+            matches, warnings = search_sources(
+                sources=[
+                    str(tsv_file),
+                    ("aviso.log", b"Registro: Beatriz Gomes Silva\n"),
+                    "https://exemplo.com/resultado.docx",
+                    str(tmp_path / "nao_existe.pdf"),
+                ],
+                names=["Rafael Lima", "Beatriz Silva", "Marina Azevedo"],
+                mode=SearchMode.FLEXIBLE,
+                context_before=0,
+                context_after=0,
+            )
+
+        assert len(matches) == 3
+        assert {m.matched_text for m in matches} == {
+            "Rafael Lima",
+            "Beatriz Gomes Silva",
+            "Marina Costa Azevedo",
+        }
+        assert len(warnings) == 1
+        assert "não encontrado" in warnings[0]
+
