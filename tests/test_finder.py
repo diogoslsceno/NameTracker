@@ -939,12 +939,12 @@ class TestExporterAndCLI:
         )
         with httpx.Client(transport=transport) as real_client:
             ok_resp = _fetch_bounded(
-                real_client, httpx, "https://exemplo.com/ok.txt", 1024, False
+                real_client, httpx, "https://example.invalid/ok.txt", 1024, False
             )
             assert ok_resp.content == b"A" * 512
             with pytest.raises(DocumentExtractionError, match="excede o limite"):
                 _fetch_bounded(
-                    real_client, httpx, "https://exemplo.com/big.txt", 1024, False
+                    real_client, httpx, "https://example.invalid/big.txt", 1024, False
                 )
 
         # 6. Testes adversariais adicionais (IPv6-mapped SSRF, DNS SSRF, Zip Bomb, CSV com espaços)
