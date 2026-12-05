@@ -19,6 +19,7 @@ from core.context_finder import (  # noqa: E402
     SearchMode,
     _merge_spans,
     load_names_from_file,
+    parse_names_bytes,
     parse_names_input,
 )
 from core.exporter import ExportFormat, export_to_bytes, export_to_string  # noqa: E402
@@ -340,9 +341,7 @@ def main(page: ft.Page) -> None:
             if picked_file.path:
                 loaded = load_names_from_file(picked_file.path)
             elif picked_file.bytes is not None:
-                loaded = parse_names_input(
-                    picked_file.bytes.decode("utf-8", errors="replace")
-                )
+                loaded = parse_names_bytes(picked_file.bytes, picked_file.name)
             else:
                 notify("Não foi possível ler o arquivo de nomes.", is_error=True)
                 return

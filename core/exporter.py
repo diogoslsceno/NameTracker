@@ -53,6 +53,21 @@ def export_to_txt_string(matches: Sequence[SearchMatch]) -> str:
     return "\n".join(lines)
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(value: str) -> str:
+    """Neutraliza prefixos interpretáveis como fórmula por planilhas (CWE-1236)."""
+    if not value:
+        return value
+    stripped = value.lstrip(" ")
+    if value[0] in _CSV_FORMULA_PREFIXES or (
+        stripped and stripped[0] in ("=", "+", "-", "@")
+    ):
+        return f"'{value}"
+    return value
+
+
 def export_to_csv_string(matches: Sequence[SearchMatch]) -> str:
     """Serializa os resultados encontrados em CSV compatível com planilhas."""
     output = io.StringIO(newline="")
@@ -76,19 +91,21 @@ def export_to_csv_string(matches: Sequence[SearchMatch]) -> str:
     for match in matches:
         writer.writerow(
             [
-                match.query_name,
-                match.matched_text,
-                match.source,
-                match.location,
-                match.section_info or "",
-                match.chunk_type,
-                "\n".join(match.context_before),
-                match.matched_block,
-                match.highlighted_block or match.matched_block,
-                "\n".join(match.context_after),
-                json.dumps(match.table_data, ensure_ascii=False)
-                if match.table_data
-                else "",
+                _sanitize_csv_cell(match.query_name),
+                _sanitize_csv_cell(match.matched_text),
+                _sanitize_csv_cell(match.source),
+                _sanitize_csv_cell(match.location),
+                _sanitize_csv_cell(match.section_info or ""),
+                _sanitize_csv_cell(match.chunk_type),
+                _sanitize_csv_cell("\n".join(match.context_before)),
+                _sanitize_csv_cell(match.matched_block),
+                _sanitize_csv_cell(match.highlighted_block or match.matched_block),
+                _sanitize_csv_cell("\n".join(match.context_after)),
+                _sanitize_csv_cell(
+                    json.dumps(match.table_data, ensure_ascii=False)
+                    if match.table_data
+                    else ""
+                ),
             ]
         )
 

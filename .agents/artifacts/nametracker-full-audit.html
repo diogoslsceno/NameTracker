@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NameTracker — Auditoria SAST, Testes de Segurança e Prontidão para Commit</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-alt: #1f2630;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #2ea043;
+      --green-bg: rgba(46, 160, 67, 0.16);
+      --amber: #d29922;
+      --amber-bg: rgba(210, 153, 34, 0.16);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    [data-theme="light"] {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --surface-alt: #f0f3f6;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #656d76;
+      --accent: #0969da;
+      --green: #1a7f37;
+      --green-bg: rgba(26, 127, 55, 0.12);
+      --amber: #9a6700;
+      --amber-bg: rgba(154, 103, 0, 0.12);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+    .container { max-width: 1140px; margin: 0 auto; display: grid; gap: 18px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.48rem; }
+    h2 { margin: 0 0 12px; font-size: 1.12rem; }
+    .subtitle { margin: 0; color: var(--muted); font-size: 0.94rem; }
+    .meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+    .badge.ok { color: var(--green); background: var(--green-bg); border-color: var(--green); }
+    .badge.warn { color: var(--amber); background: var(--amber-bg); border-color: var(--amber); }
+    .badge.info { color: var(--accent); background: rgba(88, 166, 255, 0.12); border-color: var(--accent); }
+    button {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    button:hover { border-color: var(--accent); }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .kpi-label { font-size: 0.8rem; color: var(--muted); }
+    .kpi-value { font-size: 1.35rem; font-weight: 700; margin: 4px 0; }
+    .kpi-sub { font-size: 0.82rem; color: var(--green); }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+    .box {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .box h3 { margin: 0 0 8px; font-size: 0.98rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    ul { margin: 6px 0 0; padding-left: 20px; }
+    li { margin: 4px 0; }
+    details {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-top: 10px;
+    }
+    summary { cursor: pointer; font-weight: 600; }
+    code { font-family: var(--mono); font-size: 0.85em; }
+    .code-wrap { position: relative; margin-top: 10px; }
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.83rem;
+    }
+    .copy-btn { position: absolute; top: 8px; right: 8px; font-size: 0.75rem; padding: 3px 8px; }
+    .checklist label { display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="card header">
+      <div>
+        <h1>NameTracker — Auditoria SAST, Testes de Segurança e Prontidão para Commit</h1>
+        <p class="subtitle">
+          Auditoria aplicada com metodologias dos repositórios estudados (<code>strix</code>, <code>spec-kit</code>, <code>ponytail</code>, <code>unslop</code>, <code>superpowers</code>).
+        </p>
+        <div class="meta">
+          <span class="badge ok">RUFF SAST: 0 ERROS</span>
+          <span class="badge ok">BANDIT: 0 ISSUES</span>
+          <span class="badge ok">PIP-AUDIT: 0 CVEs NAS DEPS</span>
+          <span class="badge ok">PYTEST: 23/23 (0,56s)</span>
+        </div>
+      </div>
+      <button id="themeToggle" type="button">Alternar tema</button>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Ruff (E9, F, B, S)</div>
+        <div class="kpi-value">0 erros</div>
+        <div class="kpi-sub">Corrigidos S110, B023, F401, F821</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Bandit (AST Python)</div>
+        <div class="kpi-value">0 alertas</div>
+        <div class="kpi-sub">3.070+ linhas analisadas</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">pip-audit (CVEs)</div>
+        <div class="kpi-value">0 CVEs</div>
+        <div class="kpi-sub">Todas as deps runtime do NameTracker limpas</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Testes + Adversariais</div>
+        <div class="kpi-value">23 / 23</div>
+        <div class="kpi-sub">SSRF, DNS, Zip Bomb, CWE-1236, MockTransport</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Mapeamento Semântico e Controles Aplicados (Padrões Strix / Spec-Kit / Ponytail)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Vetor Auditado</th>
+            <th>Base de Referência</th>
+            <th>Controle Implementado &amp; Verificado</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>SSRF &amp; Redirects / IPv6-mapped / DNS</strong></td>
+            <td><code>strix/skills/custom/source_aware_sast.md</code> + <code>ssrf.md</code></td>
+            <td>
+              <code>_validate_url_target()</code> + <code>event_hooks={"request": [_on_request]}</code> bloqueiam <code>localhost</code>, loopback (<code>127.0.0.1</code>, <code>::ffff:127.0.0.1</code>), link-local (<code>169.254.169.254</code>), IPs privados via DNS e esquemas não-HTTP (<code>ftp://</code>, etc.), com opt-in explícito <code>--allow-private-urls</code>.
+            </td>
+          </tr>
+          <tr>
+            <td><strong>Decompression / Zip Bomb &amp; Memory DoS</strong></td>
+            <td><code>strix</code> + <code>ponytail</code> (testes adversariais)</td>
+            <td>
+              <code>_check_zip_uncompressed_limit()</code> limita DOCX/XLSX a <code>100 MiB</code> descomprimidos antes do parser; <code>_fetch_bounded()</code> limita HTTP a <code>25 MiB</code> em streaming (<code>client.stream</code>) e HTML local lê em stream de arquivo.
+            </td>
+          </tr>
+          <tr>
+            <td><strong>CSV Formula Injection (CWE-1236)</strong></td>
+            <td><code>strix</code> + <code>ponytail</code></td>
+            <td>
+              <code>_sanitize_csv_cell()</code> neutraliza prefixos <code>=</code>, <code>+</code>, <code>-</code>, <code>@</code>, <code>\t</code>, <code>\r</code> inclusive após espaços iniciais (ex.: <code>" =CMD|..."</code>).
+            </td>
+          </tr>
+          <tr>
+            <td><strong>Higiene SAST &amp; Bugbear</strong></td>
+            <td><code>spec-kit</code> (Ruff) + <code>bandit</code></td>
+            <td>
+              Eliminados <code>except Exception: pass</code> em <code>cli.py</code> (<code>contextlib.suppress</code>), binding de variável de loop <code>B023</code>, export <code>ExportFormat</code> em <code>core/__init__.py</code> e import de tipagem <code>httpx</code> em <code>core/extractors.py</code>.
+            </td>
+          </tr>
+          <tr>
+            <td><strong>Supply Chain &amp; Encoding Web</strong></td>
+            <td><code>strix</code> + <code>unslop</code></td>
+            <td>
+              <code>pip-audit</code> confirmou 0 CVEs nas dependências runtime (apenas <code>pip 25.1.1</code> do Python base foi sinalizado na venv de auditoria); <code>parse_names_bytes()</code> unifica <code>utf-8-sig</code>/<code>utf-8</code>/<code>cp1252</code>/<code>latin-1</code> no upload Web.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Nota Residual (Sem Ação Necessária para Uso Local)</h2>
+      <div class="grid-2">
+        <div class="box">
+          <h3><span class="badge warn">INFO</span> DNS Rebinding (TOCTOU)</h3>
+          <p style="margin:0; font-size:0.9rem;">
+            <code>_validate_url_target()</code> resolve DNS antes de o <code>httpx</code> abrir o socket TCP; em ambiente multi-usuário hostil exposto à internet, um atacante com servidor DNS malicioso de TTL 0 poderia alternar o IP entre a checagem e a conexão (mitigável apenas com transporte socket customizado fixando o IP validado).
+          </p>
+        </div>
+        <div class="box">
+          <h3><span class="badge ok">PREPARADO</span> Estado para Commit</h3>
+          <p style="margin:0; font-size:0.9rem;">
+            Alterações verificadas com <code>git diff --check</code>, <code>pytest</code>, <code>ruff</code>, <code>bandit</code> e zero módulos pesados carregados no startup (<code>[]</code>).
+          </p>
+        </div>
+      </div>
+
+      <details open>
+        <summary>Checklist e Comando Final de Commit</summary>
+        <div class="checklist">
+          <label><input type="checkbox" data-sec="ruff" checked /> Ruff (<code>E9,F,B,S</code>) sem erros</label>
+          <label><input type="checkbox" data-sec="bandit" checked /> Bandit sem issues</label>
+          <label><input type="checkbox" data-sec="pipaudit" checked /> Dependências runtime sem CVEs no <code>pip-audit</code></label>
+          <label><input type="checkbox" data-sec="tests" checked /> 23/23 testes passando (<code>pytest -v</code>)</label>
+          <label><input type="checkbox" data-sec="staged" checked /> Arquivos preparados no stage do Git</label>
+        </div>
+        <div class="code-wrap">
+          <button class="copy-btn" type="button">Copiar</button>
+          <pre><code>git commit -m "chore: aplica hardening de segurança, SAST e CI"
+git push origin main</code></pre>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const saved = localStorage.getItem("nt_sec_audit_theme");
+      if (saved === "light") root.setAttribute("data-theme", "light");
+      document.getElementById("themeToggle").addEventListener("click", () => {
+        const next = root.getAttribute("data-theme") === "light" ? "" : "light";
+        if (next) root.setAttribute("data-theme", "light");
+        else root.removeAttribute("data-theme");
+        localStorage.setItem("nt_sec_audit_theme", next || "dark");
+      });
+      document.querySelectorAll("[data-sec]").forEach((cb) => {
+        const key = "nt_sec_" + cb.dataset.sec;
+        const stored = localStorage.getItem(key);
+        if (stored !== null) cb.checked = stored === "true";
+        cb.addEventListener("change", () => localStorage.setItem(key, String(cb.checked)));
+      });
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const code = btn.parentElement.querySelector("code").innerText;
+          await navigator.clipboard.writeText(code);
+          btn.textContent = "Copiado!";
+          setTimeout(() => (btn.textContent = "Copiar"), 1500);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -847,3 +847,155 @@ class TestExporterAndCLI:
         assert len(warnings) == 1
         assert "não encontrado" in warnings[0]
 
+    def test_security_ssrf_response_limit_csv_sanitization_and_cp1252_bytes(self) -> None:
+        from core import parse_names_bytes
+        from core.context_finder import SearchMatch
+
+        # 1. Decoding cp1252 e utf-8-sig em bytes (upload Web)
+        raw_cp1252 = "João Conceição\r\nAna Cláudia\r\n".encode("cp1252")
+        assert parse_names_bytes(raw_cp1252, "nomes.txt") == ["João Conceição", "Ana Cláudia"]
+
+        # 2. CSV Formula Injection (CWE-1236)
+        risky_match = SearchMatch(
+            query_name="=CMD|' /C calc'!A0",
+            matched_text="=CMD|' /C calc'!A0",
+            source="+evil.pdf",
+            location="-Linha 1",
+            chunk_type="paragraph",
+            context_before=["@before"],
+            matched_block="=1+1 João",
+            context_after=["-after"],
+            match_spans=[],
+            highlighted_block="=1+1 João",
+            section_info="=SEC",
+        )
+        csv_out = export_to_csv_string([risky_match])
+        assert "'=CMD" in csv_out
+        assert "'+evil.pdf" in csv_out
+        assert "'-Linha 1" in csv_out
+        assert "'@before" in csv_out
+        assert "'=1+1 João" in csv_out
+        assert "'-after" in csv_out
+        assert "'=SEC" in csv_out
+
+        # 3. Bloqueio SSRF de destinos locais/privados (padrão) e opt-in explícito
+        for blocked_url in (
+            "http://127.0.0.1:8080/lista.html",
+            "http://localhost/admin",
+            "http://169.254.169.254/latest/meta-data/",
+        ):
+            with pytest.raises(DocumentExtractionError, match="Acesso bloqueado"):
+                list(extract_chunks_from_source(blocked_url))
+
+        # Redirecionamento para IP privado também é bloqueado
+        redir_resp = MagicMock()
+        redir_resp.status_code = 200
+        redir_resp.headers = {"content-type": "text/html"}
+        redir_resp.url = "http://127.0.0.1/internal"
+        redir_resp.content = "<p>João Silva</p>".encode("utf-8")
+        redir_resp.raise_for_status = MagicMock()
+        with patch("core.extractors.httpx.Client") as mock_client_cls:
+            mock_client_cls.return_value.__enter__.return_value.get.return_value = redir_resp
+            with pytest.raises(DocumentExtractionError, match="Acesso bloqueado"):
+                list(extract_chunks_from_source("https://exemplo.com/redirect"))
+
+            # Com allow_private_hosts=True, o acesso local explícito é permitido
+            allowed_chunks = list(
+                extract_chunks_from_source(
+                    "http://127.0.0.1/internal",
+                    allow_private_hosts=True,
+                )
+            )
+            assert len(allowed_chunks) == 1
+            assert allowed_chunks[0].text == "João Silva"
+
+        # 4. Limite de tamanho por resposta HTTP
+        huge_resp = MagicMock()
+        huge_resp.status_code = 200
+        huge_resp.headers = {"content-type": "text/plain", "content-length": "2048"}
+        huge_resp.url = "https://exemplo.com/grande.txt"
+        huge_resp.content = b"x" * 2048
+        huge_resp.raise_for_status = MagicMock()
+        with patch("core.extractors.httpx.Client") as mock_client_cls:
+            mock_client_cls.return_value.__enter__.return_value.get.return_value = huge_resp
+            with pytest.raises(DocumentExtractionError, match="excede o limite"):
+                list(
+                    extract_chunks_from_source(
+                        "https://exemplo.com/grande.txt",
+                        max_response_bytes=1024,
+                    )
+                )
+
+        # 5. Streaming real via httpx.MockTransport + aborto ao exceder max_bytes
+        import httpx
+        from core.extractors import _fetch_bounded
+
+        transport = httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                content=b"A" * 512 if "ok" in str(req.url) else b"B" * 2048,
+                headers={"content-type": "text/plain"},
+            )
+        )
+        with httpx.Client(transport=transport) as real_client:
+            ok_resp = _fetch_bounded(
+                real_client, httpx, "https://exemplo.com/ok.txt", 1024, False
+            )
+            assert ok_resp.content == b"A" * 512
+            with pytest.raises(DocumentExtractionError, match="excede o limite"):
+                _fetch_bounded(
+                    real_client, httpx, "https://exemplo.com/big.txt", 1024, False
+                )
+
+        # 6. Testes adversariais adicionais (IPv6-mapped SSRF, DNS SSRF, Zip Bomb, CSV com espaços)
+        from core.extractors import _check_zip_uncompressed_limit, _validate_url_target
+        import io as _io
+        import zipfile as _zipfile
+
+        # IPv4-mapped IPv6 e link-local metadata
+        for v6_url in (
+            "http://[::ffff:127.0.0.1]/admin",
+            "http://[::ffff:169.254.169.254]/latest",
+            "ftp://exemplo.com/lista.txt",
+        ):
+            with pytest.raises(DocumentExtractionError):
+                _validate_url_target(v6_url, allow_private_hosts=False, resolve_dns=False)
+
+        # DNS resolvido para IP privado (simulando DNS rebinding)
+        with patch("core.extractors.socket.getaddrinfo") as mock_dns:
+            mock_dns.return_value = [(2, 1, 6, "", ("10.0.0.5", 80))]
+            with pytest.raises(DocumentExtractionError, match="Acesso bloqueado"):
+                _validate_url_target(
+                    "https://rebind.exemplo.com/lista.html",
+                    allow_private_hosts=False,
+                    resolve_dns=True,
+                )
+
+        # CSV Formula Injection com espaço inicial
+        spaced_formula = SearchMatch(
+            query_name=" =CMD|calc",
+            matched_text=" =CMD|calc",
+            source="doc.pdf",
+            location="Linha 1",
+            chunk_type="paragraph",
+            context_before=[],
+            matched_block="\t=1+1",
+            context_after=[],
+            match_spans=[],
+            highlighted_block=" +SUM(A1)",
+        )
+        csv_spaced = export_to_csv_string([spaced_formula])
+        assert "' =CMD|calc" in csv_spaced
+        assert "'\t=1+1" in csv_spaced
+        assert "' +SUM(A1)" in csv_spaced
+
+        # Zip Bomb check em fluxo compactado (DOCX/XLSX)
+        zip_buf = _io.BytesIO()
+        with _zipfile.ZipFile(zip_buf, "w", compression=_zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("word/document.xml", b"x" * 4096)
+        zip_buf.seek(0)
+        with pytest.raises(DocumentExtractionError, match="limite seguro"):
+            _check_zip_uncompressed_limit(
+                zip_buf, "bomba.docx", max_uncompressed_bytes=1024
+            )
+

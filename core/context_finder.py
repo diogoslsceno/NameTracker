@@ -329,21 +329,24 @@ def parse_names_input(raw_text: str) -> list[str]:
     return names
 
 
+def parse_names_bytes(raw: bytes, source_label: str = "<bytes>") -> list[str]:
+    """Decodifica bytes de uma lista de nomes testando encodings comuns (UTF-8/CP1252/Latin-1)."""
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return parse_names_input(raw.decode(encoding))
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeDecodeError(
+        "utf-8", b"", 0, 1, f"Não foi possível decodificar o arquivo: {source_label}"
+    )
+
+
 def load_names_from_file(path: str | Path) -> list[str]:
     """Carrega uma lista de nomes de um arquivo `.txt` (um por linha)."""
     file_path = Path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"Arquivo de nomes não encontrado: {file_path}")
-
-    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
-        try:
-            content = file_path.read_text(encoding=encoding)
-            return parse_names_input(content)
-        except UnicodeDecodeError:
-            continue
-    raise UnicodeDecodeError(
-        "utf-8", b"", 0, 1, f"Não foi possível decodificar o arquivo: {file_path}"
-    )
+    return parse_names_bytes(file_path.read_bytes(), str(file_path))
 
 
 @dataclass(slots=True)

@@ -8,6 +8,19 @@ version = "0.1.0"
 description = "Ferramenta determinística e multiplataforma para buscar nomes e extrair blocos de contexto em documentos e URLs."
 readme = "README.md"
 license = { file = "LICENSE" }
+authors = [{ name = "Diogo Sales" }]
+keywords = ["search", "names", "pdf", "docx", "xlsx", "flet", "cli", "deterministic"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing",
+    "Topic :: Utilities",
+]
 requires-python = ">=3.10"
 dependencies = [
     "pypdf>=5.0.0",
@@ -16,6 +29,11 @@ dependencies = [
     "beautifulsoup4>=4.12.0",
     "httpx>=0.27.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/diogoslsceno/NameTracker"
+Repository = "https://github.com/diogoslsceno/NameTracker"
+Issues = "https://github.com/diogoslsceno/NameTracker/issues"
 
 [project.optional-dependencies]
 desktop = [

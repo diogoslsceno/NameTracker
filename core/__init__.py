@@ -11,6 +11,7 @@ from core.context_finder import (
     SearchMode,
     load_names_from_file,
     normalize_text,
+    parse_names_bytes,
     parse_names_input,
     stream_search_chunks,
 )
@@ -43,6 +44,7 @@ def search_source(
     context_after: int = 1,
     follow_links: bool = False,
     progress_callback: ProgressCallback | None = None,
+    allow_private_hosts: bool = False,
 ) -> Iterator[SearchMatch]:
     """Executa extração em streaming e busca de nomes para uma única origem."""
     if isinstance(source, tuple):
@@ -55,6 +57,7 @@ def search_source(
             source,
             progress_callback=progress_callback,
             follow_links=follow_links,
+            allow_private_hosts=allow_private_hosts,
         )
 
     yield from stream_search_chunks(
@@ -73,6 +76,7 @@ def search_sources(
     context_before: int = 1,
     context_after: int = 1,
     follow_links: bool = False,
+    allow_private_hosts: bool = False,
 ) -> tuple[list[SearchMatch], list[str]]:
     """Executa busca em múltiplas origens (caminhos, URLs ou bytes) coletando avisos."""
     matches: list[SearchMatch] = []
@@ -89,6 +93,7 @@ def search_sources(
                     context_before=context_before,
                     context_after=context_after,
                     follow_links=follow_links,
+                    allow_private_hosts=allow_private_hosts,
                 )
             )
         except DocumentExtractionError as exc:
@@ -102,6 +107,7 @@ def search_sources(
 __all__ = [
     "DocumentChunk",
     "DocumentExtractionError",
+    "ExportFormat",
     "SUPPORTED_EXTENSIONS",
     "SearchMatch",
     "SearchMode",
@@ -117,6 +123,7 @@ __all__ = [
     "is_url",
     "load_names_from_file",
     "normalize_text",
+    "parse_names_bytes",
     "parse_names_input",
     "search_source",
     "search_sources",

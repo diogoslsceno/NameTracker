@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import os
 import re
+import socket
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterator, Sequence
 from urllib.parse import urldefrag, urljoin, urlparse
@@ -14,6 +18,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from core.context_finder import DocumentChunk, format_table_row
 
 if TYPE_CHECKING:
+    import httpx
     from bs4 import BeautifulSoup, Tag
 
 
@@ -48,12 +53,189 @@ SUPPORTED_EXTENSIONS = {
 }
 
 DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (compatible; NameTracker/1.0; +https://github.com/NameTracker)"
+    "Mozilla/5.0 (compatible; NameTracker/1.0; +https://github.com/diogoslsceno/NameTracker)"
 )
+MAX_RESPONSE_BYTES = 25 * 1024 * 1024  # 25 MiB por resposta HTTP
+MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB para DOCX/XLSX (anti Zip Bomb)
+
+
+def _check_zip_uncompressed_limit(
+    stream: BinaryIO,
+    source_label: str,
+    max_uncompressed_bytes: int = MAX_ZIP_UNCOMPRESSED_BYTES,
+) -> None:
+    """Verifica tamanho total descomprimido de arquivos DOCX/XLSX contra Zip Bombs."""
+    pos = stream.tell()
+    try:
+        with zipfile.ZipFile(stream) as zf:
+            total_uncompressed = sum(info.file_size for info in zf.infolist())
+    except zipfile.BadZipFile:
+        return
+    finally:
+        stream.seek(pos)
+
+    if total_uncompressed > max_uncompressed_bytes:
+        limit_mb = max(1, max_uncompressed_bytes // (1024 * 1024))
+        raise DocumentExtractionError(
+            f"Arquivo compactado excede o limite seguro de {limit_mb} MiB ({source_label})."
+        )
 
 
 class DocumentExtractionError(Exception):
     """Erro amigável durante leitura, download ou decodificação de documentos."""
+
+
+@dataclass(slots=True)
+class _FetchedResponse:
+    """Resposta HTTP limitada em tamanho com interface compatível com `httpx.Response`."""
+
+    content: bytes
+    headers: Any
+    url: Any
+
+
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Retorna True para endereços privados, loopback, link-local ou reservados."""
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _validate_url_target(
+    url: str,
+    allow_private_hosts: bool = False,
+    resolve_dns: bool = False,
+) -> None:
+    """Valida esquema HTTP/HTTPS e bloqueia destinos privados/internos (SSRF)."""
+    parsed = urlparse(url.strip())
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname
+    if scheme not in {"http", "https"} or not host:
+        raise DocumentExtractionError(f"URL inválida: {url}")
+
+    if allow_private_hosts:
+        return
+
+    lower_host = host.lower().rstrip(".")
+    if lower_host == "localhost" or lower_host.endswith(".localhost"):
+        raise DocumentExtractionError(
+            f"Acesso bloqueado a endereço local/privado: {url}"
+        )
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if _is_disallowed_ip(ip_obj):
+            raise DocumentExtractionError(
+                f"Acesso bloqueado a endereço privado/interno ({ip_obj}): {url}"
+            )
+        return
+
+    if not resolve_dns:
+        return
+
+    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        addr_infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return
+
+    for info in addr_infos:
+        resolved_ip_raw = str(info[4][0]).split("%")[0]
+        try:
+            resolved_ip = ipaddress.ip_address(resolved_ip_raw)
+        except ValueError:
+            continue
+        if _is_disallowed_ip(resolved_ip):
+            raise DocumentExtractionError(
+                f"Acesso bloqueado a endereço privado/interno ({resolved_ip}): {url}"
+            )
+
+
+def _check_content_length_header(
+    headers: Any,
+    max_bytes: int,
+    url: str,
+) -> None:
+    """Rejeita antecipadamente respostas com `Content-Length` acima do teto permitido."""
+    raw_len = headers.get("content-length") if headers else None
+    if raw_len is None:
+        return
+    try:
+        content_len = int(str(raw_len).strip())
+    except ValueError:
+        return
+    if content_len > max_bytes:
+        limit_mb = max(1, max_bytes // (1024 * 1024))
+        raise DocumentExtractionError(
+            f"Resposta excede o limite de {limit_mb} MiB em '{url}'."
+        )
+
+
+def _fetch_bounded(
+    client: Any,
+    httpx_mod: Any,
+    url: str,
+    max_bytes: int,
+    allow_private_hosts: bool,
+) -> Any:
+    """Executa requisição GET validando destino e limite de tamanho em bytes."""
+    is_real_client = (
+        isinstance(httpx_mod.Client, type) and isinstance(client, httpx_mod.Client)
+    )
+    _validate_url_target(
+        url,
+        allow_private_hosts=allow_private_hosts,
+        resolve_dns=is_real_client,
+    )
+
+    if not is_real_client:
+        response = client.get(url)
+        response.raise_for_status()
+        _validate_url_target(
+            str(response.url),
+            allow_private_hosts=allow_private_hosts,
+            resolve_dns=False,
+        )
+        _check_content_length_header(response.headers, max_bytes, url)
+        if len(response.content) > max_bytes:
+            limit_mb = max(1, max_bytes // (1024 * 1024))
+            raise DocumentExtractionError(
+                f"Resposta excede o limite de {limit_mb} MiB em '{url}'."
+            )
+        return response
+
+    with client.stream("GET", url) as response:
+        response.raise_for_status()
+        _validate_url_target(
+            str(response.url),
+            allow_private_hosts=allow_private_hosts,
+            resolve_dns=True,
+        )
+        _check_content_length_header(response.headers, max_bytes, url)
+        chunks: list[bytes] = []
+        total = 0
+        for part in response.iter_bytes():
+            total += len(part)
+            if total > max_bytes:
+                limit_mb = max(1, max_bytes // (1024 * 1024))
+                raise DocumentExtractionError(
+                    f"Resposta excede o limite de {limit_mb} MiB em '{url}'."
+                )
+            chunks.append(part)
+        return _FetchedResponse(
+            content=b"".join(chunks),
+            headers=response.headers,
+            url=response.url,
+        )
 
 
 def is_url(source: str) -> bool:
@@ -348,6 +530,7 @@ def _extract_docx_stream(
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    _check_zip_uncompressed_limit(stream, source_label)
     try:
         doc = Document(stream)
     except Exception as exc:
@@ -418,6 +601,7 @@ def _extract_xlsx_stream(
     """Extrai linhas de planilhas XLSX em modo read-only (streaming XML)."""
     import openpyxl
 
+    _check_zip_uncompressed_limit(stream, source_label)
     try:
         wb = openpyxl.load_workbook(stream, read_only=True, data_only=True)
     except Exception as exc:
@@ -981,21 +1165,40 @@ def _extract_from_url(
     timeout: float = 20.0,
     follow_links: bool = False,
     max_linked_docs: int = 250,
+    allow_private_hosts: bool = False,
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
 ) -> Iterator[DocumentChunk]:
     """Baixa e extrai texto/tabelas de uma URL e, opcionalmente, de seus anexos/subpáginas."""
     from bs4 import BeautifulSoup
 
     httpx_mod = globals().get("httpx") or __getattr__("httpx")
+    _validate_url_target(url, allow_private_hosts=allow_private_hosts, resolve_dns=False)
     limits = httpx_mod.Limits(max_connections=10, max_keepalive_connections=10)
+
+    def _on_request(request: Any) -> None:
+        _validate_url_target(
+            str(request.url),
+            allow_private_hosts=allow_private_hosts,
+            resolve_dns=True,
+        )
+
     with httpx_mod.Client(
         timeout=timeout,
         follow_redirects=True,
         limits=limits,
         headers={"User-Agent": DEFAULT_USER_AGENT},
+        event_hooks={"request": [_on_request]},
     ) as client:
         try:
-            response = client.get(url)
-            response.raise_for_status()
+            response = _fetch_bounded(
+                client=client,
+                httpx_mod=httpx_mod,
+                url=url,
+                max_bytes=max_response_bytes,
+                allow_private_hosts=allow_private_hosts,
+            )
+        except DocumentExtractionError:
+            raise
         except httpx_mod.TimeoutException as exc:
             raise DocumentExtractionError(
                 f"Tempo limite esgotado ao acessar a URL: {url}"
@@ -1041,10 +1244,15 @@ def _extract_from_url(
             child_url, link_label = item
             label = f"{link_label} ({child_url})" if link_label else child_url
             try:
-                child_resp = client.get(child_url)
-                child_resp.raise_for_status()
+                child_resp = _fetch_bounded(
+                    client=client,
+                    httpx_mod=httpx_mod,
+                    url=child_url,
+                    max_bytes=max_response_bytes,
+                    allow_private_hosts=allow_private_hosts,
+                )
                 return list(_extract_response_chunks(child_resp, source_label=label))
-            except Exception:
+            except (httpx_mod.HTTPError, DocumentExtractionError):
                 return []
 
         with ThreadPoolExecutor(max_workers=8) as executor:
@@ -1075,6 +1283,8 @@ def extract_chunks_from_source(
     progress_callback: ProgressCallback | None = None,
     follow_links: bool = False,
     max_linked_docs: int = 250,
+    allow_private_hosts: bool = False,
+    max_response_bytes: int = MAX_RESPONSE_BYTES,
 ) -> Iterator[DocumentChunk]:
     """Identifica o tipo de origem (arquivo local ou URL) e retorna chunks em streaming."""
     if isinstance(source, str) and is_url(source):
@@ -1083,6 +1293,8 @@ def extract_chunks_from_source(
             progress_callback=progress_callback,
             follow_links=follow_links,
             max_linked_docs=max_linked_docs,
+            allow_private_hosts=allow_private_hosts,
+            max_response_bytes=max_response_bytes,
         )
         return
 
@@ -1115,11 +1327,18 @@ def extract_chunks_from_source(
     elif ext in {".txt", ".md", ".log"}:
         yield from _extract_txt_path(file_path, source_label, progress_callback)
     elif ext in {".html", ".htm"}:
-        yield from _extract_html_chunks(
-            file_path.read_bytes(),
-            source_label,
-            progress_callback,
-        )
+        from bs4 import BeautifulSoup
+
+        with file_path.open("rb") as f:
+            soup = BeautifulSoup(f, "html.parser")
+            for tag in soup(["script", "style", "noscript", "svg", "template"]):
+                tag.decompose()
+            yield from _extract_html_chunks(
+                b"",
+                source_label,
+                progress_callback,
+                soup=soup,
+            )
     else:
         supported = ", ".join(sorted(SUPPORTED_EXTENSIONS))
         raise DocumentExtractionError(

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 import time
@@ -182,6 +183,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Para URLs, segue também links internos de anexos/subpáginas (ex.: listões por curso ou PDFs).",
     )
     parser.add_argument(
+        "--allow-private-urls",
+        action="store_true",
+        help="Permite acessar URLs em localhost/redes privadas (desativado por padrão).",
+    )
+    parser.add_argument(
         "--no-progress",
         action="store_true",
         help="Desativa a barra de progresso durante o processamento.",
@@ -212,10 +218,8 @@ def _configure_console_encoding() -> None:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if callable(reconfigure):
-            try:
+            with contextlib.suppress(AttributeError, OSError, ValueError):
                 reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
 
 
 def _supports_ansi() -> bool:
@@ -261,15 +265,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.no_progress:
             pbar = _ProgressBar(total=total_est, desc=f"Lendo {label}", unit=unit)
 
-        def on_progress(current: int, total: int | None) -> None:
-            if pbar is None:
+        def on_progress(
+            current: int,
+            total: int | None,
+            bar: _ProgressBar | None = pbar,
+        ) -> None:
+            if bar is None:
                 return
-            if total is not None and pbar.total != total:
-                pbar.total = total
-                pbar.refresh()
-            delta = current - pbar.n
+            if total is not None and bar.total != total:
+                bar.total = total
+                bar.refresh()
+            delta = current - bar.n
             if delta > 0:
-                pbar.update(delta)
+                bar.update(delta)
 
         try:
             all_matches.extend(
@@ -281,6 +289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     context_after=context_after,
                     follow_links=args.follow_links,
                     progress_callback=on_progress,
+                    allow_private_hosts=args.allow_private_urls,
                 )
             )
         except DocumentExtractionError as exc:
