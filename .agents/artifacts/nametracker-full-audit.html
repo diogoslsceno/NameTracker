@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NameTracker — Auditoria SAST, Testes de Segurança e Prontidão para Commit</title>
+  <title>NameTracker — Auditoria SAST e Testes de Segurança</title>
   <style>
     :root {
       --bg: #0d1117;
@@ -140,7 +140,7 @@
   <div class="container">
     <header class="card header">
       <div>
-        <h1>NameTracker — Auditoria SAST, Testes de Segurança e Prontidão para Commit</h1>
+        <h1>NameTracker — Auditoria SAST e Testes de Segurança</h1>
         <p class="subtitle">
           Auditoria aplicada com metodologias dos repositórios estudados (<code>strix</code>, <code>spec-kit</code>, <code>ponytail</code>, <code>unslop</code>, <code>superpowers</code>).
         </p>
@@ -237,7 +237,7 @@
           </p>
         </div>
         <div class="box">
-          <h3><span class="badge ok">PREPARADO</span> Estado para Commit</h3>
+          <h3><span class="badge ok">VERIFICADO</span> Estado da Base de Código</h3>
           <p style="margin:0; font-size:0.9rem;">
             Alterações verificadas com <code>git diff --check</code>, <code>pytest</code>, <code>ruff</code>, <code>bandit</code> e zero módulos pesados carregados no startup (<code>[]</code>).
           </p>
@@ -245,18 +245,12 @@
       </div>
 
       <details open>
-        <summary>Checklist e Comando Final de Commit</summary>
+        <summary>Checklist de Auditoria e Validação</summary>
         <div class="checklist">
           <label><input type="checkbox" data-sec="ruff" checked /> Ruff (<code>E9,F,B,S</code>) sem erros</label>
           <label><input type="checkbox" data-sec="bandit" checked /> Bandit sem issues</label>
           <label><input type="checkbox" data-sec="pipaudit" checked /> Dependências runtime sem CVEs no <code>pip-audit</code></label>
           <label><input type="checkbox" data-sec="tests" checked /> 23/23 testes passando (<code>pytest -v</code>)</label>
-          <label><input type="checkbox" data-sec="staged" checked /> Arquivos preparados no stage do Git</label>
-        </div>
-        <div class="code-wrap">
-          <button class="copy-btn" type="button">Copiar</button>
-          <pre><code>git commit -m "chore: aplica hardening de segurança, SAST e CI"
-git push origin main</code></pre>
         </div>
       </details>
     </section>
